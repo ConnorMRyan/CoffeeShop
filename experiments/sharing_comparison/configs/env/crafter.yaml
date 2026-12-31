@@ -1,0 +1,5 @@
+# Crafter Env Config
+name: crafter
+params:
+  num_agents: 2
+  seed: 42
