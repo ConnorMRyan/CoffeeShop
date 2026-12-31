@@ -1,0 +1,82 @@
+name: Sharing comparison
+
+# Five seeds with sharing on and off, 2M steps each. Starts only when this file
+# changes on an experiment branch, or by hand once it is on the default branch.
+on:
+  push:
+    branches: ["claude/project-thread-izba56"]
+    paths: [".github/workflows/sharing-comparison.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  STEPS: 2000000
+
+defaults:
+  run:
+    working-directory: experiments/sharing_comparison
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Install
+        run: |
+          pip install torch==2.2.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+      - run: python run.py --steps 6000 --seeds 0 --jobs 2
+      - run: python analyze.py runs/overcooked_6000
+      - run: grep -h SPS runs/overcooked_6000/*.log | tail -n 20
+
+  train:
+    needs: smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [0, 1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Install
+        run: |
+          pip install torch==2.2.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+      - name: Train with sharing on and off
+        # Stop before the job limit so that partial logs are still uploaded.
+        timeout-minutes: 340
+        run: python run.py --steps "$STEPS" --seeds ${{ matrix.seed }} --jobs 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: seed-${{ matrix.seed }}
+          path: experiments/sharing_comparison/runs/
+          retention-days: 90
+
+  analyze:
+    needs: train
+    if: ${{ !cancelled() && needs.train.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install "numpy<2" tensorboard
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: seed-*
+          path: experiments/sharing_comparison/runs/
+          merge-multiple: true
+      - name: Compare
+        run: |
+          python analyze.py "runs/overcooked_$STEPS" | tee result.txt
+          { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
