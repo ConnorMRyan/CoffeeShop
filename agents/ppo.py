@@ -7,6 +7,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 from torch.distributions import Categorical
+from utils.space_utils import get_flattened_obs_shape, get_action_dim
 from tensordict import TensorDict, MemoryMappedTensor
 
 @dataclass
@@ -20,6 +21,7 @@ class PPOConfig:
     update_epochs: int = 4
     minibatch_size: int = 64
     hidden_size: int = 64
+    grad_accumulation_steps: int = 1
 
 class ActorCritic(nn.Module):
     def __init__(self, obs_dim: int, act_dim: int, hidden_size: int):
@@ -115,44 +117,35 @@ class PPOAgent:
         if self.obs_space is None:
             raise ValueError("PPOAgent requires obs_space. Pass env.obs_space.")
 
-        if obs_dim is not None:
-            # Explicit obs_dim takes priority (e.g. NLE wrapper with custom encoding)
-            pass
-        elif hasattr(self.obs_space, "shape") and self.obs_space.shape is not None:
-            obs_dim = int(np.prod(self.obs_space.shape))
-        elif hasattr(self.obs_space, "n"): # Discrete obs space
-            obs_dim = self.obs_space.n
-        elif hasattr(self.obs_space, "spaces"): # Dict obs space
+        if obs_dim is None:
+            obs_dim = get_flattened_obs_shape(self.obs_space)
+            
+        if self.act_space is None:
             raise ValueError(
-                "Dict obs_space detected but no obs_dim provided. "
-                "Pass obs_dim=env.obs_dim when using environments with custom observation encoding."
-            )
-        else:
-            obs_dim = 96 # default overcooked
-
-        if self.act_space is None or not hasattr(self.act_space, "n"):
-            raise ValueError(
-                "PPOAgent requires act_space with a .n attribute (discrete action count). "
+                "PPOAgent requires act_space. "
                 "Pass env.act_space when constructing the agent."
             )
-        act_dim = self.act_space.n
+        act_dim = get_action_dim(self.act_space)
 
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.model = ActorCritic(obs_dim, act_dim, self.config.hidden_size).to(self.device)
         self.optimizer = torch.optim.Adam(self.model.parameters(), lr=self.config.lr)
 
         # Buffers allocated on demand in store_transition() to support any number of agents
-        obs_shape = obs_space.shape if hasattr(obs_space, "shape") and obs_space.shape is not None else (obs_dim,)
+        obs_shape = (get_flattened_obs_shape(obs_space),)
         self._obs_shape = obs_shape
         self.buffers: Dict[str, RolloutBuffer] = {}
 
     def act(self, obs: Dict[str, Any], deterministic: bool = False) -> Dict[str, Any]:
         """Return actions per agent_id."""
+        from utils.space_utils import flatten_obs
         actions = {}
         for aid, single_obs in obs.items():
             # Ensure we are not creating new tensors on CPU and then moving to GPU in a loop
             # single_obs is typically a numpy array from the wrapper
-            o = torch.as_tensor(single_obs, dtype=torch.float32, device=self.device)
+            o = flatten_obs(single_obs, self.obs_space).to(dtype=torch.float32, device=self.device)
+            if o.dim() == 1:
+                o = o.unsqueeze(0)
             with torch.no_grad():
                 dist, val = self.model(o)
                 a = dist.sample() if not deterministic else dist.probs.argmax(dim=-1)
@@ -163,18 +156,24 @@ class PPOAgent:
 
     def get_action_dist(self, obs: Dict[str, Any]) -> Dict[str, Any]:
         """Get the action distribution for the given observation."""
+        from utils.space_utils import flatten_obs
         dists = {}
         for aid, single_obs in obs.items():
-            o = torch.as_tensor(single_obs, dtype=torch.float32, device=self.device)
+            o = flatten_obs(single_obs, self.obs_space).to(dtype=torch.float32, device=self.device)
+            if o.dim() == 1:
+                o = o.unsqueeze(0)
             with torch.no_grad():
                 dist, _ = self.model(o)
                 dists[aid] = dist.probs.cpu().numpy()
         return dists
 
     def store_transition(self, aid: str, obs: Any, act: int, reward: float, val: float, logp: float, terminal: bool):
+        from utils.space_utils import flatten_obs
         if aid not in self.buffers:
             self.buffers[aid] = RolloutBuffer(capacity=4096, obs_shape=self._obs_shape)
-        self.buffers[aid].store(obs, act, reward, val, logp, terminal)
+        
+        flat_obs = flatten_obs(obs, self.obs_space).cpu().numpy()
+        self.buffers[aid].store(flat_obs, act, reward, val, logp, terminal)
 
     def behavior_cloning_update(self, aid: str, obs_batch: torch.Tensor, act_batch: torch.Tensor, omega: Any) -> torch.Tensor:
         """Calculate auxiliary distillation loss."""
@@ -188,6 +187,33 @@ class PPOAgent:
         loss = -(logp.mean() * omega)
         
         return loss
+
+    def export_policy(self, path: str, format: str = "torchscript"):
+        """Export the actor policy for inference."""
+        self.model.eval()
+        dummy_input = torch.randn(1, *self._obs_shape).to(self.device)
+        
+        if format == "torchscript":
+            # We only need the actor head for inference
+            class ActorOnly(nn.Module):
+                def __init__(self, actor):
+                    super().__init__()
+                    self.actor = actor
+                def forward(self, obs):
+                    return self.actor(obs)
+            
+            actor_only = ActorOnly(self.model.actor)
+            traced_model = torch.jit.trace(actor_only, dummy_input)
+            traced_model.save(path)
+        elif format == "onnx":
+            torch.onnx.export(
+                self.model.actor, dummy_input, path,
+                input_names=["observation"], output_names=["logits"],
+                dynamic_axes={"observation": {0: "batch_size"}, "logits": {0: "batch_size"}}
+            )
+        else:
+            raise ValueError(f"Unsupported export format: {format}")
+        self.model.train()
 
     def update(self, last_vals: Dict[str, float] | None = None) -> Dict[str, float]:
         """Perform a training update from accumulated buffers.
@@ -233,6 +259,7 @@ class PPOAgent:
         avg_pi_loss = 0.0
         avg_v_loss = 0.0
         updates = 0
+        grad_steps = 0
 
         for _ in range(self.config.update_epochs):
             for i in range(0, total_steps, self.config.minibatch_size):
@@ -248,18 +275,28 @@ class PPOAgent:
                 loss_v = ((val.squeeze(-1) - batch["ret"])**2).mean() * self.config.value_coef
                 loss_ent = -dist.entropy().mean() * self.config.entropy_coef
                 
-                loss = loss_pi + loss_v + loss_ent
+                loss = (loss_pi + loss_v + loss_ent) / self.config.grad_accumulation_steps
                 
-                self.optimizer.zero_grad(set_to_none=True)
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=0.5)
-                self.optimizer.step()
+                grad_steps += 1
+
+                if grad_steps % self.config.grad_accumulation_steps == 0:
+                    torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=0.5)
+                    self.optimizer.step()
+                    self.optimizer.zero_grad(set_to_none=True)
+                    updates += 1
                 
                 avg_pi_loss += loss_pi.item()
                 avg_v_loss += loss_v.item()
-                updates += 1
+
+        # Handle remaining gradients
+        if grad_steps % self.config.grad_accumulation_steps != 0:
+            torch.nn.utils.clip_grad_norm_(self.model.parameters(), max_norm=0.5)
+            self.optimizer.step()
+            self.optimizer.zero_grad(set_to_none=True)
+            updates += 1
 
         return {
-            "loss_policy": avg_pi_loss / max(1, updates),
-            "loss_value": avg_v_loss / max(1, updates)
+            "loss_policy": avg_pi_loss / max(1, grad_steps),
+            "loss_value": avg_v_loss / max(1, grad_steps)
         }

@@ -1,21 +1,35 @@
 from __future__ import annotations
 
 import os
+import wandb
 from dataclasses import dataclass, field
-from typing import Dict, List
+from typing import Dict, List, Optional, Any
 import polars as pl
 import numpy as np
 
 @dataclass
 class Metrics:
     """Lightweight metrics accumulator using Polars for high-performance aggregation.
+    Now includes optional W&B support for real-time telemetry.
     """
 
     history: Dict[str, List[float]] = field(default_factory=dict)
+    wandb_enabled: bool = False
 
-    def update(self, values: Dict[str, float]) -> None:
+    def init_wandb(self, project: str, name: str, config: Dict[str, Any]):
+        wandb.init(project=project, name=name, config=config)
+        self.wandb_enabled = True
+
+    def update(self, values: Dict[str, float], step: Optional[int] = None) -> None:
         for k, v in values.items():
             self.history.setdefault(k, []).append(float(v))
+        
+        if self.wandb_enabled:
+            # wandb.log is generally non-blocking as it offloads to a separate process,
+            # but can block if the internal queue is full. 
+            # In a production distributed setting, consider using a background thread
+            # if training throughput is extremely sensitive to logging latency.
+            wandb.log(values, step=step)
 
     def mean(self) -> Dict[str, float]:
         if not self.history:

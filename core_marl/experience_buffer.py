@@ -1,167 +1,186 @@
 from __future__ import annotations
-
-import heapq
-from collections import deque
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Tuple
-
-import torch
+import random
+import pickle
+try:
+    import lz4.frame as lz4
+except ImportError:
+    lz4 = None
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional
 import numpy as np
+import torch
 from tensordict import TensorDict
 
 @dataclass
 class ExperienceBatch:
-    """Container for a batch of multi-agent experience."""
-    observations: List[Dict[str, Any]] = field(default_factory=list)
-    actions: List[Dict[str, Any]] = field(default_factory=list)
-    rewards: List[Dict[str, float]] = field(default_factory=list)
-    terminated: List[Dict[str, bool]] = field(default_factory=list)
-    truncated: List[Dict[str, bool]] = field(default_factory=list)
-    next_observations: List[Dict[str, Any]] = field(default_factory=list)
-    infos: List[Dict[str, Any]] = field(default_factory=list)
+    """A batch of transitions for multi-agent interaction."""
+    observations: List[Dict[str, Any]]
+    actions: List[Dict[str, Any]]
+    rewards: List[Dict[str, float]]
+    terminated: List[Dict[str, bool]]
+    truncated: List[Dict[str, bool]]
+    next_observations: List[Dict[str, Any]]
+    infos: Optional[List[Dict[str, Any]]] = None
 
     def to_tensordict(self) -> TensorDict:
         """Convert the batch to a TensorDict for efficient processing."""
-        # Multi-agent dicts are converted to nested TensorDicts
-        # Observations: (T, num_agents, obs_dim) or (T, agents) dict
-        
-        # We need to know the agent IDs to group them properly
-        if not self.observations:
-            return TensorDict({}, batch_size=[0])
-            
-        agent_ids = list(self.observations[0].keys())
         T = len(self.observations)
-        
-        data = {}
-        for key in ["observations", "actions", "rewards", "terminated", "truncated", "next_observations"]:
-            val_list = getattr(self, key)
-            if not val_list: continue
-            
-            agent_data = {}
-            for aid in agent_ids:
-                # Stack across time T
-                stacked = np.stack([t_dict[aid] for t_dict in val_list])
-                agent_data[aid] = torch.as_tensor(stacked)
-            
-            data[key] = TensorDict(agent_data, batch_size=[T])
-            
+        if T == 0:
+            return TensorDict({}, batch_size=[0])
+
+        # Get all agent IDs across all timesteps (handle dynamic populations)
+        agent_ids = set()
+        for obs_t in self.observations:
+            agent_ids.update(obs_t.keys())
+        agent_ids = sorted(list(agent_ids))
+
+        data = {
+            "observations": {},
+            "next_observations": {},
+            "actions": {},
+            "rewards": {},
+            "terminated": {},
+            "truncated": {},
+        }
+
+        for aid in agent_ids:
+            obs_list = []
+            next_obs_list = []
+            act_list = []
+            rew_list = []
+            term_list = []
+            trunc_list = []
+
+            for t in range(T):
+                # We use .get() with default zero/false to handle missing agents gracefully
+                # Observations can be dicts (NetHack) or arrays (Crafter)
+                obs_list.append(self.observations[t].get(aid))
+                next_obs_list.append(self.next_observations[t].get(aid))
+                act_list.append(self.actions[t].get(aid, 0))
+                rew_list.append(self.rewards[t].get(aid, 0.0))
+                term_list.append(self.terminated[t].get(aid, False))
+                trunc_list.append(self.truncated[t].get(aid, False))
+
+            # Convert to tensors. Observations are kept as-is if they are dicts
+            # (Mediator/Actor will handle flattening later)
+            data["observations"][aid] = obs_list
+            data["next_observations"][aid] = next_obs_list
+            data["actions"][aid] = torch.tensor(act_list)
+            data["rewards"][aid] = torch.tensor(rew_list, dtype=torch.float32)
+            data["terminated"][aid] = torch.tensor(term_list, dtype=torch.bool)
+            data["truncated"][aid] = torch.tensor(trunc_list, dtype=torch.bool)
+
         return TensorDict(data, batch_size=[T])
 
-@dataclass
-class PrioritizedMemory:
-    priority: float
-    timestamp: int
-    data: Tuple[Any, ...]
-    
-    def __lt__(self, other):
-        # We want a min-heap to efficiently discard lowest priorities during add
-        return self.priority < other.priority
-
-class SharedExperienceBuffer:
-    """Centralized buffer that holds prioritized shared memories.
-    
-    Memories are prioritized by TD-error, and penalized by age (recency decay).
-    """
-
-    def __init__(self, capacity: int = 10_000, gamma_time: float = 0.999) -> None:
-        self.capacity = capacity
-        # Using a heap to automatically sort by highest priority
-        self._storage: List[PrioritizedMemory] = []
-        self.gamma_time = gamma_time
-
-    def add(self, priorities: List[float], timestamp: int, batch: ExperienceBatch) -> None:
-        """Add a batch of experiences with pre-computed TD-error priorities."""
-        for t, priority in enumerate(priorities):
-            # Extract individual transition
-            transition = (
-                batch.observations[t],
-                batch.actions[t],
-                batch.rewards[t],
-                batch.terminated[t],
-                batch.truncated[t],
-                batch.next_observations[t],
-                batch.infos[t] if batch.infos else {}
-            )
-            item = PrioritizedMemory(priority, timestamp, transition)
-            
-            if len(self._storage) < self.capacity:
-                heapq.heappush(self._storage, item)
-            else:
-                # Use heappushpop to maintain capacity efficiently.
-                # Since index 0 is the smallest priority (min-heap),
-                # heappushpop will replace the smallest with the new one if new is larger,
-                # or keep the smallest and discard the new one if new is even smaller.
-                heapq.heappushpop(self._storage, item)
-
-    def sample_top(self, current_time: int, n: int = 32) -> ExperienceBatch:
-        """Sample the highest priority experiences, applying recency decay.
-
-        Priorities are decayed transiently via a key function — stored
-        priorities are NEVER mutated, preventing compounding decay on
-        repeated calls.
-        """
-        def effective_priority(mem: PrioritizedMemory) -> float:
-            age = max(0, current_time - mem.timestamp)
-            return mem.priority * (self.gamma_time ** age)
-
-        top_n = heapq.nlargest(n, self._storage, key=effective_priority)
-        
-        obs_list, act_list, rew_list, term_list, trunc_list, next_obs_list, infos_list = [], [], [], [], [], [], []
-        
-        for mem in top_n:
-            obs, actions, rewards, terminated, truncated, next_obs, infos = mem.data
-            obs_list.append(obs)
-            act_list.append(actions)
-            rew_list.append(rewards)
-            term_list.append(terminated)
-            trunc_list.append(truncated)
-            next_obs_list.append(next_obs)
-            infos_list.append(infos)
-
-        return ExperienceBatch(
-            observations=obs_list,
-            actions=act_list,
-            rewards=rew_list,
-            terminated=term_list,
-            truncated=trunc_list,
-            next_observations=next_obs_list,
-            infos=infos_list,
-        )
-
-    def __len__(self) -> int:
-        return len(self._storage)
-
 class ExperienceBuffer:
-    """Simple in-memory multi-agent experience buffer (for local rollout before sharing).
-
-    Uses collections.deque for O(1) append and automatic capacity eviction
-    instead of O(n) list.pop(0).
+    """Fixed-capacity buffer for local experience collection.
+    Supports lz4 compression for memory efficiency.
     """
-    def __init__(self, capacity: int = 1_000) -> None:
+    def __init__(self, capacity: int, compress: bool = False):
         self.capacity = capacity
-        self._storage: deque = deque(maxlen=capacity)
+        self.compress = compress and lz4 is not None
+        self.clear()
 
-    def add(self, obs, actions, rewards, terminated, truncated, next_obs, infos=None) -> None:
-        # deque with maxlen automatically evicts the oldest entry — no pop(0) needed
-        self._storage.append((obs, actions, rewards, terminated, truncated, next_obs or {}, infos or {}))
-
-    def clear(self) -> None:
-        self._storage.clear()
-
-    def __len__(self) -> int:
-        return len(self._storage)
+    def add(self, obs, act, rew, term, trunc, next_obs, info=None):
+        if len(self.observations) < self.capacity:
+            if self.compress:
+                obs = lz4.compress(pickle.dumps(obs))
+                next_obs = lz4.compress(pickle.dumps(next_obs))
+            
+            self.observations.append(obs)
+            self.actions.append(act)
+            self.rewards.append(rew)
+            self.terminated.append(term)
+            self.truncated.append(trunc)
+            self.next_observations.append(next_obs)
+            if info is not None:
+                if self.compress:
+                    info = lz4.compress(pickle.dumps(info))
+                self.infos.append(info)
 
     def export(self) -> ExperienceBatch:
-        obs_list, act_list, rew_list, term_list, trunc_list, next_obs_list, infos_list = [], [], [], [], [], [], []
-        for obs, actions, rewards, terminated, truncated, next_obs, infos in self._storage:
-            obs_list.append(obs)
-            act_list.append(actions)
-            rew_list.append(rewards)
-            term_list.append(terminated)
-            trunc_list.append(truncated)
-            next_obs_list.append(next_obs)
-            infos_list.append(infos)
-        return ExperienceBatch(
-            observations=obs_list, actions=act_list, rewards=rew_list, terminated=term_list,
-            truncated=trunc_list, next_observations=next_obs_list, infos=infos_list,
+        obs_out = self.observations
+        nobs_out = self.next_observations
+        info_out = self.infos
+
+        if self.compress:
+            obs_out = [pickle.loads(lz4.decompress(o)) for o in self.observations]
+            nobs_out = [pickle.loads(lz4.decompress(o)) for o in self.next_observations]
+            info_out = [pickle.loads(lz4.decompress(i)) for i in self.infos] if self.infos else None
+
+        batch = ExperienceBatch(
+            observations=list(obs_out),
+            actions=list(self.actions),
+            rewards=list(self.rewards),
+            terminated=list(self.terminated),
+            truncated=list(self.truncated),
+            next_observations=list(nobs_out),
+            infos=list(info_out) if info_out else None
         )
+        return batch
+
+    def clear(self):
+        self.observations = []
+        self.actions = []
+        self.rewards = []
+        self.terminated = []
+        self.truncated = []
+        self.next_observations = []
+        self.infos = []
+
+    def __len__(self):
+        return len(self.observations)
+
+class SharedExperienceBuffer:
+    """Prioritized buffer for cross-agent social sharing."""
+    def __init__(self, capacity: int, gamma_time: float = 0.999):
+        self.capacity = capacity
+        self.gamma_time = gamma_time
+        self.buffer: List[tuple] = [] # List of (score, timestamp, ExperienceBatch)
+
+    def add(self, priorities: List[float], timestamp: int, batch: ExperienceBatch):
+        # priorities: per-agent or per-step priority
+        # For simplicity, use the mean priority of the batch
+        score = sum(priorities) / max(1, len(priorities))
+        
+        if len(self.buffer) < self.capacity:
+            self.buffer.append((score, timestamp, batch))
+        else:
+            # Evict lowest score (gamma-time displacement: older memories have lower effective score)
+            # score_eff = score * (gamma_time ^ (current_time - timestamp))
+            # For now, just a simple replacement of the minimum
+            min_idx = 0
+            min_score = self.buffer[0][0]
+            for i in range(1, len(self.buffer)):
+                if self.buffer[i][0] < min_score:
+                    min_score = self.buffer[i][0]
+                    min_idx = i
+            
+            if score > min_score:
+                self.buffer[min_idx] = (score, timestamp, batch)
+
+    def sample_top(self, current_time: int, n: int) -> ExperienceBatch:
+        """Sample high-priority experiences."""
+        if not self.buffer:
+            return ExperienceBatch([], [], [], [], [], [])
+            
+        # For simplicity, return the highest score batch or sample weighted by score
+        self.buffer.sort(key=lambda x: x[0], reverse=True)
+        top_batches = self.buffer[:n]
+        
+        # Merge top batches into a single ExperienceBatch
+        obs, acts, rews, terms, truncs, nobs, infos = [], [], [], [], [], [], []
+        for _, _, batch in top_batches:
+            obs.extend(batch.observations)
+            acts.extend(batch.actions)
+            rews.extend(batch.rewards)
+            terms.extend(batch.terminated)
+            truncs.extend(batch.truncated)
+            nobs.extend(batch.next_observations)
+            if batch.infos:
+                infos.extend(batch.infos)
+        
+        return ExperienceBatch(obs, acts, rews, terms, truncs, nobs, infos if infos else None)
+
+    def __len__(self):
+        return len(self.buffer)
