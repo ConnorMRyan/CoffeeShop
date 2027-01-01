@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+from collections import deque
 from dataclasses import dataclass
 from typing import Any, Dict, List, Tuple
 
@@ -18,6 +20,13 @@ class MediatorConfig:
     hidden_size: int = 64
     gamma: float = 0.99
     learning_rate: float = 1e-3
+    baseline_filter: bool = True   # agents skip shared episodes that did worse than their own average
+    # Everyone copies less while the population is doing badly. Off by default: it
+    # also slows honest recovery (see results/poison_test.md).
+    gossip_dampener: bool = False
+    window: int = 100              # episodes per agent in the rolling averages
+    gossip_threshold: float = 0.7  # "badly" means below this share of the best average so far
+    gossip_floor: float = 0.1      # the dampener never goes below this
 
 
 class CentralCriticNetwork(nn.Module):
@@ -59,6 +68,41 @@ class CoffeeShopMediator:
 
         self.critic = CentralCriticNetwork(obs_dim, self.config.hidden_size).to(self.device)
         self.optimizer = torch.optim.Adam(self.critic.parameters(), lr=self.config.learning_rate)
+
+        # Episode rewards, kept up to date by rate_experience
+        self._recent: Dict[str, deque] = {}
+        self._running: Dict[str, float] = {}
+        self._best = -math.inf
+
+    def baseline(self, aid: str) -> float:
+        """The least an episode must have earned for this agent to copy from it."""
+        done = self._recent.get(aid)
+        if not self.config.baseline_filter or not done:
+            return -math.inf
+        return sum(done) / len(done)
+
+    def _population_average(self) -> float | None:
+        means = [sum(d) / len(d) for d in self._recent.values() if d]
+        return sum(means) / len(means) if means else None
+
+    def gossip_factor(self) -> float:
+        """What to multiply openness by: 1 normally, less after a slump.
+
+        The slump is measured against the best population average so far. A share of
+        a best that isn't above zero means nothing, so there is no dampening then.
+        """
+        now = self._population_average()
+        if not self.config.gossip_dampener or now is None or self._best <= 0:
+            return 1.0
+        return min(1.0, max(self.config.gossip_floor, now / (self.config.gossip_threshold * self._best)))
+
+    def stats_state(self) -> Dict[str, Any]:
+        return {"recent": {a: list(d) for a, d in self._recent.items()}, "running": dict(self._running),
+                "best": self._best}
+
+    def load_stats_state(self, state: Dict[str, Any]) -> None:
+        self._recent = {a: deque(d, maxlen=self.config.window) for a, d in state["recent"].items()}
+        self._running, self._best = dict(state["running"]), state["best"]
 
     @property
     def agent_ids(self) -> List[str]:
@@ -135,7 +179,7 @@ class CoffeeShopMediator:
 
         return td_errors.squeeze(-1), loss.item()
 
-    def rate_experience(self, batch: ExperienceBatch) -> Tuple[ExperienceBatch, List[float], float]:
+    def rate_experience(self, batch: ExperienceBatch) -> Tuple[ExperienceBatch, List[float], List[float], float]:
         """Split a batch into single-agent steps and rate how much each is worth copying.
 
         A step's rating is how much better things went from there on than the
@@ -144,9 +188,14 @@ class CoffeeShopMediator:
         the end of the agent's episode, or falls back on the critic's estimate
         where the batch or a time limit cuts the episode short.
 
-        Also trains the critic. Returns (steps, ratings, critic loss).
+        Each step also carries its outcome: what its whole episode earned. An episode
+        still running at the end of the batch counts what it has earned so far plus
+        the critic's estimate of the rest.
+
+        Also updates the rolling averages and trains the critic.
+        Returns (steps, ratings, outcomes, critic loss).
         """
-        steps, ratings = ExperienceBatch(), []
+        steps, ratings, outcomes = ExperienceBatch(), [], []
         for aid in self.agent_ids:
             times = [t for t, obs in enumerate(batch.observations) if aid in obs]
             if not times:
@@ -158,6 +207,11 @@ class CoffeeShopMediator:
                     self.critic(torch.as_tensor(x, dtype=torch.float32, device=self.device)).squeeze(-1).tolist()
                     for x in (obs, nxt)
                 )
+            earned = [
+                (batch.infos[t].get(aid, {}) if batch.infos else {}).get("raw_reward", batch.rewards[t].get(aid, 0.0))
+                for t in times
+            ]
+            outcomes += self._episode_outcomes(aid, times, earned, batch, next_v[-1])
             ret, worth = next_v[-1], [0.0] * len(times)
             for i in reversed(range(len(times))):
                 t = times[i]
@@ -165,8 +219,7 @@ class CoffeeShopMediator:
                     ret = next_v[i]
                 elif batch.terminated[t].get(aid, False):
                     ret = 0.0
-                info = batch.infos[t].get(aid, {}) if batch.infos else {}
-                ret = info.get("raw_reward", batch.rewards[t].get(aid, 0.0)) + self.config.gamma * ret
+                ret = earned[i] + self.config.gamma * ret
                 worth[i] = max(0.0, ret - v[i])
             for t, w in zip(times, worth):
                 for name in ("observations", "actions", "rewards", "terminated", "truncated"):
@@ -175,7 +228,25 @@ class CoffeeShopMediator:
                 steps.infos.append({})
             ratings += worth
         _, loss = self.evaluate_and_prioritize(batch)
-        return steps, ratings, loss
+        average = self._population_average()
+        if average is not None:
+            self._best = max(self._best, average)
+        return steps, ratings, outcomes, loss
+
+    def _episode_outcomes(self, aid: str, times: List[int], earned: List[float], batch: ExperienceBatch,
+                          estimate: float) -> List[float]:
+        """Total reward of the episode each step belongs to; also records finished episodes."""
+        recent = self._recent.setdefault(aid, deque(maxlen=self.config.window))
+        outcomes: List[float] = []
+        total = self._running.get(aid, 0.0)  # earned by this episode in earlier batches
+        for i, (t, reward) in enumerate(zip(times, earned)):
+            total += reward
+            if batch.terminated[t].get(aid, False) or batch.truncated[t].get(aid, False):
+                recent.append(total)
+                outcomes += [total] * (i + 1 - len(outcomes))
+                total = 0.0
+        self._running[aid] = total
+        return outcomes + [total + estimate] * (len(times) - len(outcomes))
 
     def close(self) -> None:
         self.env.close()

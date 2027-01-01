@@ -11,6 +11,10 @@ Does sharing get confused by two equally good solutions? See [two_routes.md](two
 
 Does the sharing path work, before spending GPU time on it? See [sharing_checks.md](sharing_checks.md).
 
+## Poison test
+
+Can one bad agent take over the sharing, and do the defences help? See [poison_test.md](poison_test.md).
+
 ## Crafter
 
 | Run | Config | Seed | Steps | Mean Reward | Notes |
