@@ -123,7 +123,7 @@ To prevent the population from collapsing onto a single dominant strategy, Coffe
 
 ## 6. Experiments
 
-The experiments use two codebases. The toy-world studies (Sections 6.1, 6.3 and 6.4) use the current repository. The Overcooked study (Section 6.2) uses the earlier full implementation, which includes learned openness, the Gossip Factor and baseline filtering. Results from one do not automatically carry over to the other.
+The experiments use two codebases. The toy-world studies (Sections 6.1 and 6.3 to 6.5) use the current repository. The Overcooked study (Section 6.2) uses the earlier full implementation, which includes learned openness, the Gossip Factor and baseline filtering. Results from one do not automatically carry over to the other.
 
 ### 6.1 Does Sharing Work at All? The Needle Maze
 
