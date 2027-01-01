@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 env:
-  STEPS: ${{ inputs.steps || '20000' }}
+  STEPS: ${{ inputs.steps || '1000000' }}
 
 jobs:
   train:
@@ -27,13 +27,14 @@ jobs:
       max-parallel: 15   # leaves room for the repository's other checks (the limit is 20)
       matrix:
         group: [sharing, own, none]
-        seed: ${{ fromJSON(inputs.seeds || '[0]') }}
+        seed: ${{ fromJSON(inputs.seeds || '[0, 1, 2, 3, 4]') }}
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v7
         with: { python-version: "3.12" }
       - run: uv sync --extra crafter --locked
       - name: Train
+        timeout-minutes: 340   # leaves time to save an unfinished run
         run: uv run --no-sync python experiments/crafter_sharing.py train --group ${{ matrix.group }} --seed ${{ matrix.seed }} --steps "$STEPS"
       - name: Keep only the last checkpoint
         if: always()
