@@ -1,0 +1,74 @@
+import numpy as np
+import pytest
+
+from core_marl.trajectory_pool import Trajectory, TrajectoryPool
+from envs.two_routes.wrapper import VARIANTS, TwoRoutesWrapper, demonstrate
+from utils.factory import make_env
+
+
+@pytest.mark.parametrize("variant", VARIANTS)
+def test_both_routes_win_and_are_equally_long(variant):
+    env = make_env("two_routes", {"variant": variant, "seed": 0})
+    left, right = demonstrate(env, 0), demonstrate(env, 1)
+    assert len(left) == len(right) == env.shortest
+    assert left[0][0].shape == env.obs_space.shape
+
+
+def test_start_cell_is_where_the_demonstrations_disagree():
+    env = TwoRoutesWrapper("maze")
+    left, right = dict(_by_cell(env, 0)), dict(_by_cell(env, 1))
+    shared = set(left) & set(right)
+    assert len(shared) == 1  # only the start: after one step the cell gives the route away
+    assert left[shared.pop()] != right[int(np.flatnonzero(demonstrate(env, 1)[0][0])[0])]
+
+
+def _by_cell(env, route):
+    return [(int(np.flatnonzero(o)[0]), a) for o, a in demonstrate(env, route)]
+
+
+def test_fog_hides_which_side_the_agent_is_on():
+    env = TwoRoutesWrapper("fog")
+    left, right = demonstrate(env, 0), demonstrate(env, 1)
+    # Second step: already on different sides, same view, opposite correct moves.
+    assert np.array_equal(left[1][0], right[1][0])
+    assert left[1][1] != right[1][1]
+
+
+def test_steering_straight_ahead_crashes():
+    env = TwoRoutesWrapper("steer", n_agents=1, seed=0)
+    env.reset()
+    done = False
+    while not done:
+        _, rew, term, _, info = env.step({"agent_0": 0.0})
+        done = term["agent_0"]
+    assert info["agent_0"]["crashed"] and rew["agent_0"] == 0
+
+
+def test_episode_is_cut_off_at_the_time_limit():
+    env = TwoRoutesWrapper("maze", n_agents=1)
+    env.reset()
+    for _ in range(env.max_steps):
+        _, _, term, trunc, _ = env.step({"agent_0": 2})  # push into the wall
+    assert trunc["agent_0"] and not term["agent_0"]
+
+
+def _traj(strategy, length, ret=1.0):
+    return Trajectory(strategy, [(np.zeros(2), strategy)] * length, ret)
+
+
+def test_pool_keeps_best_episodes_and_never_drops_a_strategy():
+    pool = TrajectoryPool(capacity=2)
+    pool.add(_traj(0, 5))
+    for length in (9, 7, 3):
+        pool.add(_traj(1, length))
+    pool.add(_traj(1, 1, ret=0.0))  # short, but failed
+    assert len(pool) == 3
+    assert [len(t.steps) for t in pool._groups[1]] == [3, 7]
+    _, acts, tags = pool.sample(200, np.random.default_rng(0))
+    assert set(tags) == {0, 1}
+    assert np.array_equal(acts, tags)
+
+
+def test_empty_pool_refuses_to_sample():
+    with pytest.raises(ValueError):
+        TrajectoryPool().sample(1, np.random.default_rng(0))

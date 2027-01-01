@@ -3,6 +3,10 @@
 All runs use the configs in `configs/experiments/`. Metrics are episode reward
 (mean over last 100 episodes) unless otherwise noted.
 
+## Two routes (toy world)
+
+Does sharing get confused by two equally good solutions? See [two_routes.md](two_routes.md).
+
 ## Crafter
 
 | Run | Config | Seed | Steps | Mean Reward | Notes |
