@@ -48,7 +48,8 @@ torchrun --nproc_per_node=2 scripts/train.py env=overcooked agent=ppo run.steps=
 
 ### Evaluation
 ```bash
-python scripts/evaluate.py --help   # canonical evaluation entry point
+# Same env, agent and run_id settings as the training run; loads its latest checkpoint
+python scripts/evaluate.py env=overcooked run_id=my_run eval.episodes=20
 ```
 
 ### Testing
