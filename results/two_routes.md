@@ -95,6 +95,8 @@ action at that moment, including agents that are failing.
 - Sharing here does 8 cloning steps per meeting, where `scripts/train.py` does 1.
 - `scripts/train.py` gives all its agents one shared network. This experiment gives
   each its own, as `COFFEESHOP.MD` describes.
+- Openness is a weak dial here: the optimizer cancels much of it (see
+  [sharing_checks.md](sharing_checks.md)).
 - An agent's own successes are labelled with the label it was given, even if it
   took the other route.
 

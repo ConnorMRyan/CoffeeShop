@@ -7,6 +7,10 @@ All runs use the configs in `configs/experiments/`. Metrics are episode reward
 
 Does sharing get confused by two equally good solutions? See [two_routes.md](two_routes.md).
 
+## Sharing sanity checks
+
+Does the sharing path work, before spending GPU time on it? See [sharing_checks.md](sharing_checks.md).
+
 ## Crafter
 
 | Run | Config | Seed | Steps | Mean Reward | Notes |
