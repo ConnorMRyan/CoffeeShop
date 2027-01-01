@@ -45,3 +45,23 @@ def test_training_starts_with_the_committed_settings(tmp_path, world, package):
 def test_training_and_resuming_with_earned_trust(tmp_path):
     _train(tmp_path, 256, extra=["mediator.earned_trust=true"])
     assert "Resumed at step 256" in _train(tmp_path, 400, extra=["mediator.earned_trust=true"])
+
+
+# Runs a script as a file would run, hiding the project if it happens to be installed (as it is in CI)
+RUN_UNINSTALLED = """
+import runpy, sys
+from pathlib import Path
+root, script, *args = sys.argv[1:]
+sys.path = [p for p in sys.path if p and Path(p).resolve() != Path(root)]
+sys.meta_path = [f for f in sys.meta_path if not getattr(f, "__module__", "").startswith("__editable__")]
+sys.argv = [script, *args]
+runpy.run_path(script, run_name="__main__")
+"""
+
+
+@pytest.mark.parametrize("script", ["train.py", "evaluate.py"])
+def test_scripts_start_without_installing_the_project(tmp_path, script):
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    done = subprocess.run([sys.executable, "-c", RUN_UNINSTALLED, str(ROOT), str(ROOT / "scripts" / script), "--help"],
+                          cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr[-2000:]

@@ -93,11 +93,11 @@ pip install -r requirements.txt
 CoffeeShop uses a clean, dot-notation CLI driven by `OmegaConf`. You can override any nested parameter directly from the command line.
 
 ```bash
-# Train on the default environment (Overcooked Cramped Room)
-python coffeeshop/train.py
+# Quick check on CPU, in a small built-in maze
+python scripts/train.py env=needle run.steps=5000
 
 # Train on Crafter with specific overrides
-python coffeeshop/train.py env=crafter trainer.total_steps=5000000 trainer.device=cuda
+python scripts/train.py env=crafter run.steps=5000000
 ```
 
 ### 2. Evaluating Checkpoints

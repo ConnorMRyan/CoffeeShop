@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import argparse
+import sys
+from pathlib import Path
 from typing import Any, Dict
 
-from utils import get_logger
-from core_marl import CoffeeShopMediator
-from envs import SocialEnvWrapper
+# Find the repo's own packages when run as a file, without installing the project
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from utils import get_logger  # noqa: E402
+from core_marl import CoffeeShopMediator  # noqa: E402
+from envs import SocialEnvWrapper  # noqa: E402
 
 
 def make_env(name: str, params: Dict[str, Any]) -> SocialEnvWrapper:
