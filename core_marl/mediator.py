@@ -72,7 +72,7 @@ class CoffeeShopMediator:
             obs_dim = 96 # default overcooked
 
         self.critic = CentralCriticNetwork(obs_dim, self.config.hidden_size, self.config.image_shape).to(self.device)
-        self.optimizer = torch.optim.Adam(self.critic.parameters(), lr=self.config.learning_rate)
+        self.optimizer = torch.optim.Adam(self.critic.parameters(), lr=self.config.learning_rate, fused=True)
 
         # Episode rewards, kept up to date by rate_experience
         self._recent: Dict[str, deque] = {}

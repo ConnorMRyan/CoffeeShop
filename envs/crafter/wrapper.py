@@ -2,8 +2,7 @@
 from __future__ import annotations
 
 import multiprocessing as mp
-import sys
-import threading
+from collections import deque
 from typing import Any, Dict, List, Tuple
 
 import gymnasium as gym
@@ -11,9 +10,11 @@ import numpy as np
 import torch
 
 from envs import SocialEnvWrapper
+from models.common import ImageNet
 
 try:
     import crafter as _crafter_module   # type: ignore
+    from envs.crafter.fast_view import speed_up
     _CRAFTER_AVAILABLE = True
 except Exception:                       # pragma: no cover
     _CRAFTER_AVAILABLE = False
@@ -24,50 +25,59 @@ _ACTION_DIM = 17
 
 
 class _Game:
-    """One agent's Crafter worlds. Answers ``(command, argument)`` messages, here or in its own process.
+    """One agent's Crafter worlds. Answers ``(command, argument)`` messages, here or in its own process."""
 
-    Building a world takes about a second, and everyone waits for the slowest agent. So
-    with ``prepare``, the next world is built in a thread while the current one is played.
-    """
-
-    def __init__(self, length: int, reward: bool, seed: int, prepare: bool = False) -> None:
-        self._envs = [_crafter_module.Env(length=length, reward=reward) for _ in range(2 if prepare else 1)]
-        self._seed, self._episode, self._prepare = seed, 0, prepare
-        self._next: threading.Thread | None = None
-        self._first_obs: np.ndarray | None = None
-
-    def _build(self, episode: int) -> None:
-        # A world depends only on the seed and the number of episodes before it
-        env = self._envs[episode % len(self._envs)]
-        env._seed, env._episode = self._seed, episode
-        self._first_obs = env.reset()
-
-    def _reset(self, seed: int | None) -> np.ndarray:
-        if self._next is not None:
-            self._next.join()
-        if seed is not None:
-            self._seed, self._episode, self._next = seed, 0, None
-        if self._next is None:
-            self._build(self._episode)
-        obs = self._first_obs
-        self._env = self._envs[self._episode % len(self._envs)]
-        self._episode += 1
-        if self._prepare:
-            self._next = threading.Thread(target=self._build, args=(self._episode,), daemon=True)
-            self._next.start()
-        return obs
+    def __init__(self, length: int, reward: bool, seed: int) -> None:
+        self._env = _crafter_module.Env(length=length, seed=seed, reward=reward)
+        speed_up(self._env)
+        self._obs: np.ndarray | None = None
+        self._actor: ImageNet | None = None
 
     def handle(self, command: str, arg: Any):
-        if command == "reset":
-            return self._reset(arg)
-        obs, reward, done, info = self._env.step(arg)
+        return getattr(self, command)(arg)
+
+    def reset(self, seed: int | None):
+        if seed is not None:
+            # A world depends only on the seed and the number of episodes before it
+            self._env._seed, self._env._episode = seed, 0
+        self._obs = self._env.reset()
+        return self._obs
+
+    def step(self, action: int):
+        self._obs, reward, done, info = self._env.step(action)
         unlocked = [name for name, count in info["achievements"].items() if count > 0] if done else []
-        return obs, float(reward), bool(done), info["discount"] == 0.0, unlocked
+        return self._obs, float(reward), bool(done), info["discount"] == 0.0, unlocked
+
+    def play(self, arg: Tuple[Dict[str, np.ndarray], int, int]) -> List[tuple]:
+        """Play ``steps`` steps with an actor's weights, starting over whenever an episode ends.
+
+        Each entry is (action, log probability, what ``step`` returns, first image of the next episode or None).
+        """
+        weights, steps, seed = arg
+        weights = {name: torch.from_numpy(w) for name, w in weights.items()}
+        if self._actor is None:
+            hidden, actions = weights["net.1.weight"].shape[0], weights["net.3.weight"].shape[0]
+            self._actor = ImageNet(IMAGE_SHAPE, hidden, actions)
+        self._actor.load_state_dict(weights)
+        generator = torch.Generator().manual_seed(seed)
+        played = []
+        with torch.inference_mode():
+            for _ in range(steps):
+                logp = self._actor(_encode(self._obs)).log_softmax(-1)
+                action = int(torch.multinomial(logp.exp(), 1, generator=generator))
+                result = self.step(action)
+                played.append((action, float(logp[action]), result, self.reset(None) if result[2] else None))
+        return played
+
+
+def _encode(raw_obs: np.ndarray) -> torch.Tensor:
+    """Height x width x channel bytes to a flat channel-first tensor from 0 to 1."""
+    return (torch.as_tensor(raw_obs).permute(2, 0, 1).to(torch.float32) / 255.0).reshape(-1)
 
 
 def _serve(pipe, *args) -> None:  # pragma: no cover - runs in another process
-    sys.setswitchinterval(0.0005)  # so that building a world barely holds up the one being played
-    game = _Game(*args, prepare=True)
+    torch.set_num_threads(1)
+    game = _Game(*args)
     try:
         while True:
             message = pipe.recv()
@@ -96,6 +106,8 @@ class CrafterSocialWrapper(SocialEnvWrapper):
         if seed is None:
             seed = int(np.random.randint(2 ** 20))
         self._pipes, self._workers, self._games = {}, [], {}
+        self._played: Dict[str, deque] = {aid: deque() for aid in self.agent_ids}
+        self._first_obs: Dict[str, np.ndarray] = {}
         for aid, game_seed in self._seeds(seed).items():
             args = (length, reward, game_seed)
             if not parallel:
@@ -137,21 +149,54 @@ class CrafterSocialWrapper(SocialEnvWrapper):
         """Everything there is to unlock."""
         return list(_crafter_module.constants.achievements)
 
+    def play_ahead(self, actors: Dict[str, ImageNet], steps: int) -> None:
+        """Let each agent play its next ``steps`` steps on its own, choosing actions with its actor network.
+
+        ``planned_actions`` and ``step`` then hand out what happened, one step at a time.
+        Agents don't meet inside Crafter, so as long as no network changes in between, this
+        gives what choosing actions one step at a time would, without the waiting in between.
+        """
+        assert not any(self._played.values()), "the last steps played ahead haven't been used up"
+        played = self._ask({
+            aid: ("play", ({k: v.cpu().numpy() for k, v in actor.state_dict().items()}, steps, int(torch.randint(2 ** 62, ()))))
+            for aid, actor in actors.items()})
+        for aid, rows in played.items():
+            self._played[aid].extend(rows)
+
+    def planned_actions(self) -> Dict[str, Dict[str, Any]]:
+        """What each agent did in the next step played ahead, as ``PPOAgent.act`` would return it."""
+        return {aid: {"action": rows[0][0], "val": 0.0, "logp": rows[0][1]} for aid, rows in self._played.items() if rows}
+
+    def _results(self, actions: Dict[str, int]) -> Dict[str, tuple]:
+        if not any(self._played.values()):
+            return self._ask({aid: ("step", int(a)) for aid, a in actions.items()})
+        results = {}
+        for aid, action in actions.items():
+            planned, _, results[aid], first_obs = self._played[aid].popleft()
+            assert action == planned, "only the planned actions can be taken in steps played ahead"
+            if first_obs is not None:
+                self._first_obs[aid] = first_obs
+        return results
+
     def reset(self, seed: int | None = None):
+        for rows in self._played.values():
+            rows.clear()
+        self._first_obs.clear()
         seeds = self._seeds(seed) if seed is not None else dict.fromkeys(self.agent_ids)
         raw = self._ask({aid: ("reset", s) for aid, s in seeds.items()})
-        return {aid: self._encode(obs) for aid, obs in raw.items()}, {}
+        return {aid: _encode(obs) for aid, obs in raw.items()}, {}
 
     def reset_agent(self, aid: str) -> torch.Tensor:
         """Start one agent's next episode, leaving the others where they are."""
-        return self._encode(self._ask({aid: ("reset", None)})[aid])
+        if aid in self._first_obs:
+            return _encode(self._first_obs.pop(aid))
+        return _encode(self._ask({aid: ("reset", None)})[aid])
 
     def step(self, actions: Dict[str, int]):
         """Step the agents named in ``actions``. The caller resets finished ones."""
         obs, rew, term, trunc, infos = {}, {}, {}, {}, {}
-        for aid, (raw, reward, done, died, unlocked) in self._ask(
-                {aid: ("step", int(a)) for aid, a in actions.items()}).items():
-            obs[aid], rew[aid] = self._encode(raw), reward
+        for aid, (raw, reward, done, died, unlocked) in self._results(actions).items():
+            obs[aid], rew[aid] = _encode(raw), reward
             term[aid], trunc[aid] = done and died, done and not died
             infos[aid] = {"achievements": unlocked} if done else {}
         return obs, rew, term, trunc, infos
@@ -169,11 +214,6 @@ class CrafterSocialWrapper(SocialEnvWrapper):
         for worker in self._workers:
             worker.join(timeout=5)
         self._pipes, self._workers, self._games = {}, [], {}
-
-    @staticmethod
-    def _encode(raw_obs: np.ndarray) -> torch.Tensor:
-        """Height x width x channel bytes to a flat channel-first tensor from 0 to 1."""
-        return (torch.as_tensor(raw_obs).permute(2, 0, 1).to(torch.float32) / 255.0).reshape(-1)
 
 
 # Alias for import compatibility

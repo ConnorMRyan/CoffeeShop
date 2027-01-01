@@ -106,3 +106,117 @@ def test_worlds_depend_only_on_the_seed(crafter):
     for a in plain.agent_ids:
         assert all(torch.equal(x[a], y[a]) for x, y in zip(worlds, again))
         assert torch.equal(worlds[0][a], again_seeded[a])
+
+
+def _agents(n, **config):
+    import gymnasium as gym
+
+    from agents.ppo import PPOAgent, PPOConfig
+    agents = {}
+    for i in range(n):
+        torch.manual_seed(i)
+        agents[f"a{i}"] = PPOAgent(gym.spaces.Box(0, 1, (6,)), gym.spaces.Discrete(3), PPOConfig(minibatch_size=16, **config))
+    return agents
+
+
+def _play(agents, steps=60):
+    rng = np.random.default_rng(0)
+    obs = rng.random((steps + 1, 6), dtype=np.float32)
+    for aid, agent in agents.items():
+        torch.manual_seed(7)
+        for t in range(steps):
+            act = agent.act({aid: obs[t]})[aid]
+            agent.store_transition(aid, obs[t], act["action"], float(rng.random()), act["val"], act["logp"], t % 20 == 19)
+    return obs[steps]
+
+
+def _weights(agent):
+    return torch.cat([p.detach().flatten().cpu() for p in agent.model.parameters()])
+
+
+def test_working_out_values_later_changes_nothing():
+    results = []
+    for defer in (False, True):
+        agents = _agents(1, defer_values=defer)
+        _play(agents)
+        torch.manual_seed(3)
+        agents["a0"].update(last_vals={"a0": 0.5})
+        results.append(_weights(agents["a0"]))
+    torch.testing.assert_close(*results, atol=1e-5, rtol=1e-4)
+
+
+def test_updating_together_matches_one_at_a_time():
+    from agents.ppo import update_together
+    results = []
+    threads = torch.get_num_threads()
+    try:
+        for count in (1, 4):  # one thread means one agent after the other
+            agents = _agents(3, defer_values=True)
+            last = _play(agents)
+            torch.manual_seed(3)
+            torch.set_num_threads(count)
+            losses = update_together(agents, {aid: last for aid in agents})
+            assert torch.get_num_threads() == count
+            assert len(losses) == 3
+            results.append(torch.cat([_weights(a) for a in agents.values()]))
+    finally:
+        torch.set_num_threads(threads)
+    torch.testing.assert_close(*results, atol=1e-5, rtol=1e-4)
+
+
+def test_playing_ahead_matches_playing_one_step_at_a_time(crafter):
+    from envs.crafter.wrapper import CrafterWrapper
+    from models.common import ImageNet
+    actors = {a: ImageNet((3, 64, 64), 32, 17) for a in crafter.agent_ids}
+    plain = CrafterWrapper(num_agents=2, length=3, seed=1, parallel=False)
+    obs, _ = crafter.reset()
+    plain.reset()
+    for _ in range(2):  # the second stretch starts partway through an episode
+        crafter.play_ahead(actors, 4)
+        for _ in range(4):
+            planned = crafter.planned_actions()
+            for a, info in planned.items():
+                expected = actors[a](obs[a]).log_softmax(-1)[info["action"]].item()
+                assert info["logp"] == pytest.approx(expected, abs=1e-5)
+            actions = {a: info["action"] for a, info in planned.items()}
+            got, want = crafter.step(actions), plain.step(actions)
+            assert got[1:] == want[1:]
+            obs = got[0]
+            for a in crafter.agent_ids:
+                assert torch.equal(obs[a], want[0][a])
+                if got[2][a] or got[3][a]:
+                    obs[a] = crafter.reset_agent(a)
+                    assert torch.equal(obs[a], plain.reset_agent(a))
+    assert crafter.planned_actions() == {}
+
+
+def test_faster_drawing_gives_the_same_pixels():
+    crafter = pytest.importorskip("crafter")
+    from crafter import engine, objects
+
+    from envs.crafter.fast_view import FastLocalView
+    env = crafter.Env(seed=4)
+    env.reset()
+    world, player, unit = env._world, env._player, np.array([7, 7])
+    original = engine.LocalView(world, env._textures, env._local_view._grid)
+    faster = FastLocalView(original)
+    rng = np.random.default_rng(0)
+    free = [(x, y) for x in range(64) for y in range(64) if world[x, y][1] is None]
+    for i in rng.choice(len(free), 400, replace=False):
+        kind = [objects.Cow, objects.Plant][i % 2]
+        world.add(kind(world, free[i]))
+    drawn = 0
+    spots = [(0, 0), (63, 63), (0, 40), (31, 63), *rng.integers(0, 64, (60, 2))]
+    for i, pos in enumerate(spots):  # corners and edges too, by day and night, awake and asleep
+        if world[pos][1] is not None:
+            continue
+        world.move(player, pos)
+        world.daylight, player.sleeping = [1.0, 0.6, 0.1][i % 3], i % 5 == 0
+        images = []
+        drawn += 1
+        for view in (original, faster):
+            world.random = np.random.RandomState(i)  # the night adds noise
+            images.append(view(player, unit))
+        np.testing.assert_array_equal(*images)
+        assert images[0].dtype == images[1].dtype
+    assert drawn > 30

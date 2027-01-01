@@ -45,7 +45,9 @@ class ImageNet(nn.Module):
         self.image_shape = tuple(image_shape)
         cnn = NatureCNN(*self.image_shape)
         self.net = nn.Sequential(cnn, nn.Linear(cnn.output_dim, hidden_size), nn.ReLU(), nn.Linear(hidden_size, out_dim))
+        self.to(memory_format=torch.channels_last)  # faster convolutions, same results
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         lead = x.shape[:-1]
-        return self.net(x.reshape(-1, *self.image_shape)).reshape(*lead, -1)
+        images = x.reshape(-1, *self.image_shape).contiguous(memory_format=torch.channels_last)
+        return self.net(images).reshape(*lead, -1)

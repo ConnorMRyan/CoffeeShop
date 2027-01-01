@@ -15,6 +15,8 @@ from omegaconf import DictConfig, OmegaConf
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from utils import get_logger, Metrics  # noqa: E402
+from agents.ppo import update_together  # noqa: E402
+from models.common import ImageNet  # noqa: E402
 from utils.checkpointing import Checkpointer  # noqa: E402
 from utils.episodes import EpisodeLog  # noqa: E402
 from core_marl import CoffeeShopMediator, SocialActor, SocialActorConfig, ExperienceBuffer, SharedExperienceBuffer  # noqa: E402
@@ -104,6 +106,7 @@ def make_agent(name: str, obs_space=None, act_space=None, distributed: bool = Fa
                 hidden_size=agent_cfg.hidden,
                 bc_lr=agent_cfg.get("bc_lr", PPOConfig.bc_lr),
                 image_shape=image_shape,
+                defer_values=True,
             )
         # Do NOT wrap in DDP. DDP registers hooks directly on parameter tensors,
         # so any backward (including BC on model.module) fires the allreduce hooks.
@@ -261,20 +264,32 @@ def main(cfg: DictConfig) -> None:
 
     obs, infos = mediator.reset(seed=env_seed + resume_step if resume_step else None)
 
-    for t in range(resume_step, cfg.run.steps):
+    def is_meeting(t: int) -> bool:
         # ── Dynamic meeting interval computation ─────────────────────────────
         if mtg_warmup > 0:
             alpha = min(1.0, (t - resume_step) / mtg_warmup)
-            current_meeting_interval = int(mtg_start + alpha * (mtg_end - mtg_start))
-        else:
-            current_meeting_interval = mtg_start
+            return (t + 1) % int(mtg_start + alpha * (mtg_end - mtg_start)) == 0
+        return (t + 1) % mtg_start == 0
+
+    # Agents with worlds of their own can play on by themselves until a network next changes
+    ahead = hasattr(env, "play_ahead") and all(isinstance(agent.model.actor, ImageNet) for agent in agents.values())
+    played_until = resume_step
+
+    for t in range(resume_step, cfg.run.steps):
+        if ahead and t == played_until:
+            while True:
+                played_until += 1
+                if played_until == cfg.run.steps or played_until % cfg.run.horizon == 0 or is_meeting(played_until - 1):
+                    break
+            env.play_ahead({aid: agent.model.actor for aid, agent in agents.items()}, played_until - t)
 
         # 1. Actors act
         env_actions = {}
         act_info_dict = {}
+        planned = env.planned_actions() if ahead else None
 
         for aid, actor in actors.items():
-            act_info = actor.act(obs[aid])
+            act_info = planned[aid] if ahead else actor.act(obs[aid])
             if act_info is not None:
                 act_info_dict[aid] = act_info
                 env_actions[aid] = act_info["action"]
@@ -302,11 +317,8 @@ def main(cfg: DictConfig) -> None:
         # 4. Trigger PPO Update
         if (t + 1) % cfg.run.horizon == 0:
             torch.set_num_threads(all_threads)
-            for aid, agent in agents.items():
-                o = torch.as_tensor(next_obs[aid], dtype=torch.float32, device=agent.device)
-                with torch.no_grad():
-                    _, val = agent.model(o)
-                metrics.update(agent.update(last_vals={aid: val.item()}))
+            for losses in update_together(agents, next_obs):
+                metrics.update(losses)
 
             # Sync model parameters across ranks after each PPO update.
             # We avoid DDP hooks (which break BC backward); sync param data instead.
@@ -316,7 +328,7 @@ def main(cfg: DictConfig) -> None:
                         dist.all_reduce(param.data, op=dist.ReduceOp.AVG)
 
         # 5. The Meeting (Asynchronous Social Sharing)
-        if (t + 1) % current_meeting_interval == 0:
+        if is_meeting(t):
             torch.set_num_threads(all_threads)
             batch_to_share = local_buffer.export()
             local_buffer.clear()
