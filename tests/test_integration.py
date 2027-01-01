@@ -58,6 +58,7 @@ def test_full_pipeline_gradient_flow():
         
         loss = actor.incorporate_shared_experience(t_obs, t_act)
         assert loss != 0, "BC loss should be non-zero"
+        loss.backward()  # the training loop does this too; the actor only returns the loss
         
         # Check gradient in omega
         assert actor.omega.grad is not None, f"Omega gradient not found for {aid}"

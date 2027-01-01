@@ -1,5 +1,7 @@
 # ☕ CoffeeShop: Asynchronous Social Experience Sharing for MARL
 
+[![Tests](https://github.com/ConnorMRyan/CoffeeShop/actions/workflows/ci.yml/badge.svg)](https://github.com/ConnorMRyan/CoffeeShop/actions/workflows/ci.yml)
+
 CoffeeShop is a highly modular, Multi-Agent Reinforcement Learning (MARL) framework. It introduces the concept of **Asynchronous Social Experience Sharing**, allowing independently acting, decentralized agents to securely share transition data through a centralized, off-policy Mediator.
 
 Designed for robust research and rapid experimentation, CoffeeShop abstracts away boilerplate infrastructure, featuring strict environment contracts, hierarchical YAML configuration, and unified telemetry.
