@@ -1,19 +1,25 @@
 from __future__ import annotations
 
 import os
-import hydra
-from omegaconf import DictConfig, OmegaConf
+import sys
+from pathlib import Path
 from typing import Any, Dict, Optional
 
-from utils import get_logger, Metrics
-from utils.checkpointing import Checkpointer
-from core_marl import CoffeeShopMediator, SocialActor, SocialActorConfig, ExperienceBuffer, SharedExperienceBuffer
-from core_marl.mediator import MediatorConfig
-from core_marl.trust import EarnedTrust
-from envs import SocialEnvWrapper
+import hydra
 import numpy as np
 import torch
 import torch.distributed as dist
+from omegaconf import DictConfig, OmegaConf
+
+# Find the repo's own packages when run as a file, without installing the project
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from utils import get_logger, Metrics  # noqa: E402
+from utils.checkpointing import Checkpointer  # noqa: E402
+from core_marl import CoffeeShopMediator, SocialActor, SocialActorConfig, ExperienceBuffer, SharedExperienceBuffer  # noqa: E402
+from core_marl.mediator import MediatorConfig  # noqa: E402
+from core_marl.trust import EarnedTrust  # noqa: E402
+from envs import SocialEnvWrapper  # noqa: E402
 
 # Lazy imports to keep optional deps optional
 
