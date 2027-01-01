@@ -39,3 +39,6 @@ jobs:
 
       - name: Run tests (Pytest & Hypothesis)
         run: uv run pytest tests/
+
+      - name: Train with two processes
+        run: uv run bash test_dist.sh

@@ -70,6 +70,12 @@ uv run python scripts/train.py env=crafter run_id=my_run run.steps=1000000
 
 Each of the four agents plays its own Crafter world in its own process. On a 4-core cloud machine without a GPU, training ran at 10,000 steps per agent every 90 seconds, using up to 6 GB of memory, so a million steps would take about 2.5 hours. Every finished episode is added to `checkpoints/my_run/episodes.jsonl` with its reward, length and achievements, and the log shows Crafter's standard score over the last 100. There are two ways to train without sharing, for comparison: `run.copy_from=self` makes the same extra updates, but each agent copies only its own experience, and `run.openness=0` makes none.
 
+To score the agents a run has saved, give the same settings to `evaluate.py`. It plays full episodes without training:
+
+```bash
+uv run python scripts/evaluate.py env=crafter run_id=my_run eval.episodes=20
+```
+
 ## What's in it
 
 | Folder | Contents |
@@ -78,7 +84,7 @@ Each of the four agents plays its own Crafter world in its own process. On a 4-c
 | `agents/` | The PPO agent |
 | `envs/` | Wrappers for the toy mazes, Overcooked, Crafter and NetHack |
 | `experiments/`, `results/` | The studies above, with their write-ups and raw data |
-| `scripts/train.py` | Training |
+| `scripts/` | Training, and scoring saved agents |
 | `conf/` | Settings |
 | `tests/` | Unit, property-based and training script tests |
 
@@ -88,7 +94,7 @@ To add an environment, subclass `SocialEnvWrapper` in `envs/base.py` and add it 
 
 - There are no scored Crafter or NetHack results. NetHack has a single agent, so sharing does nothing there.
 - Learned openness, where agents set their own, can only fall so far. It's off by default.
-- The SAC agent, the AIsaac environment and `scripts/evaluate.py` are placeholders.
+- The SAC agent and the AIsaac environment are placeholders.
 
 ## Test it
 

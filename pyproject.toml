@@ -40,9 +40,8 @@ all = [
 ]
 
 [project.scripts]
-coffeeshop-train = "coffeeshop.train:main"
-coffeeshop-evaluate = "coffeeshop.evaluate:evaluate"
-coffeeshop-playback = "coffeeshop.playback:main"
+coffeeshop-train = "scripts.train:main"
+coffeeshop-evaluate = "scripts.evaluate:main"
 
 [tool.uv]
 managed = true
@@ -57,7 +56,10 @@ dev = ["pytest", "pytest-cov", "hypothesis", "bandit", "flake8"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["agents*", "core_marl*", "envs*", "utils*", "models*", "coffeeshop*"]
+include = ["agents*", "core_marl*", "envs*", "utils*", "models*", "scripts*", "conf", "conf.*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.yaml", "*.layout"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]
