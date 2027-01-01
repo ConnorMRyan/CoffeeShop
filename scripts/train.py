@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import os
 import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -261,7 +263,14 @@ def main(cfg: DictConfig) -> None:
     # local_buffer must hold the longest gap between meetings, or the deque
     # silently drops older entries and the mediator never sees them.
     local_buffer  = ExperienceBuffer(capacity=max(mtg_start, mtg_end))
-    shared_buffer = SharedExperienceBuffer(capacity=5000, gamma_time=0.999)
+    # Imitation only needs (obs, action), so dropping next_obs halves shared buffer RAM
+    shared_buffer = SharedExperienceBuffer(capacity=5000, gamma_time=0.999, keep_next_obs=False)
+    profile = bool(cfg.run.get("profile", False))
+    phase_time: Dict[str, float] = {}
+
+    def _add_time(name: str, started: float) -> None:
+        if profile:
+            phase_time[name] = phase_time.get(name, 0.0) + (time.perf_counter() - started)
 
     # A resumed run carries on in new worlds instead of replaying its first ones
     # Choosing one action at a time is fastest on one CPU thread, above all while the
@@ -280,9 +289,12 @@ def main(cfg: DictConfig) -> None:
 
     for t in range(resume_step, cfg.run.steps):
         if ahead and t == played_until:
+            t0 = time.perf_counter() if profile else 0.0
             next_update = (t // cfg.run.horizon + 1) * cfg.run.horizon
             played_until = min(cfg.run.steps, next_update, next_meeting)
             env.play_ahead({aid: agent.model.actor for aid, agent in agents.items()}, played_until - t)
+            if profile:
+                _add_time("time_play", t0)
 
         # 1. Actors act
         env_actions = {}
@@ -296,7 +308,10 @@ def main(cfg: DictConfig) -> None:
                 env_actions[aid] = act_info["action"]
 
         # 2. Env step
+        t0 = time.perf_counter() if profile else 0.0
         next_obs, rewards, terminated, truncated, infos = mediator.step(env_actions)
+        if profile:
+            _add_time("time_step", t0)
         if not env.independent_episodes and (any(terminated.values()) or any(truncated.values())):
             # Everyone is reset below, so this is the last step of every agent's episode
             truncated = {aid: truncated[aid] or not terminated[aid] for aid in truncated}
@@ -318,9 +333,12 @@ def main(cfg: DictConfig) -> None:
 
         # 4. Trigger PPO Update
         if (t + 1) % cfg.run.horizon == 0:
+            t0 = time.perf_counter() if profile else 0.0
             torch.set_num_threads(all_threads)
             for losses in update_together(agents, next_obs):
                 metrics.update(losses)
+            if profile:
+                _add_time("time_ppo", t0)
 
             # Sync model parameters across ranks after each PPO update.
             # We avoid DDP hooks (which break BC backward); sync param data instead.
@@ -331,6 +349,7 @@ def main(cfg: DictConfig) -> None:
 
         # 5. The Meeting (Asynchronous Social Sharing)
         if t + 1 == next_meeting:
+            t0 = time.perf_counter() if profile else 0.0
             next_meeting = meeting_after(t + 1, resume_step, mtg_start, mtg_end, mtg_warmup)
             torch.set_num_threads(all_threads)
             batch_to_share = local_buffer.export()
@@ -348,25 +367,62 @@ def main(cfg: DictConfig) -> None:
             teachers = {aid: trust.teacher(aid, mediator.averages()) for aid in actors} if trust else {}
             if trust:
                 metrics.update({f"{aid}_trust": value for aid, value in trust.trust.items()})
+            if profile:
+                _add_time("time_mediator", t0)
 
             # Openness 0 turns sharing off, so there is nothing to do
-            for _ in range(cfg.run.get("imitation_steps", 8) if cfg.run.get("openness", 0.2) > 0 else 0):
+            imitation_steps = cfg.run.get("imitation_steps", 8) if cfg.run.get("openness", 0.2) > 0 else 0
+            if imitation_steps > 0:
+                t1 = time.perf_counter() if profile else 0.0
+                # Filter the buffer once per agent and draw all batches on the main thread
+                agent_batches: Dict[str, list] = {}
                 for aid, actor in actors.items():
                     if trust and teachers[aid] is None:
                         continue
-                    picked = shared_buffer.sample(n=32, min_outcome=mediator.baseline(aid), source=aid if copy_from == "self" else teachers.get(aid),
-                                                  weigh=picker.weigher(aid) if picker else None)
-                    if not picked.observations:
-                        continue  # nothing shared is worth this agent copying yet
-                    flat_obs = np.stack([o for row in picked.observations for o in row.values()])
-                    flat_acts = np.stack([a for row in picked.actions for a in row.values()])
-                    device = actor.agent.device
-                    loss = actor.imitate(
-                        torch.as_tensor(flat_obs, dtype=torch.float32, device=device),
-                        torch.as_tensor(flat_acts, dtype=torch.long, device=device),
-                        gossip=gossip,
+                    prepared = shared_buffer.prepare_sample(
+                        min_outcome=mediator.baseline(aid),
+                        source=aid if copy_from == "self" else teachers.get(aid),
+                        weigh=picker.weigher(aid) if picker else None,
                     )
-                    metrics.update({f"{aid}_bc_loss": loss, f"{aid}_omega": actor.get_omega()})
+                    if prepared is None:
+                        continue  # nothing shared is worth this agent copying yet
+                    batches = []
+                    for _ in range(imitation_steps):
+                        picked = shared_buffer.sample_prepared(prepared, n=32)
+                        obs_items = [o for row in picked.observations for o in row.values()]
+                        act_items = [a for row in picked.actions for a in row.values()]
+                        if isinstance(obs_items[0], torch.Tensor):
+                            obs_t = torch.stack(obs_items)
+                        else:
+                            obs_t = torch.as_tensor(np.stack(obs_items))
+                        if obs_t.dtype != torch.uint8 and obs_t.dtype != torch.float32:
+                            obs_t = obs_t.to(torch.float32)
+                        batches.append((obs_t, torch.as_tensor(np.stack(act_items), dtype=torch.long)))
+                    agent_batches[aid] = batches
+
+                def _imitate_agent(aid: str):
+                    actor = actors[aid]
+                    device = actor.agent.device
+                    return aid, [
+                        actor.imitate(obs_t.to(device), act_t.to(device), gossip=gossip)
+                        for obs_t, act_t in agent_batches[aid]
+                    ]
+
+                if agent_batches:
+                    workers = min(len(agent_batches), all_threads)
+                    use_pool = workers > 1 and all(actors[a].agent.device.type == "cpu" for a in agent_batches)
+                    if use_pool:
+                        with ThreadPoolExecutor(workers, initializer=torch.set_num_threads,
+                                                initargs=(max(1, all_threads // workers),)) as pool:
+                            results = list(pool.map(_imitate_agent, agent_batches))
+                    else:
+                        results = [_imitate_agent(aid) for aid in agent_batches]
+                    for aid, losses in results:
+                        omega = actors[aid].get_omega()
+                        for loss in losses:
+                            metrics.update({f"{aid}_bc_loss": loss, f"{aid}_omega": omega})
+                if profile:
+                    _add_time("time_imitate", t1)
 
         torch.set_num_threads(1)
 
@@ -374,7 +430,8 @@ def main(cfg: DictConfig) -> None:
         metrics.update({"reward": sum(rewards.values())})
 
         if (t + 1) % 100 == 0:
-            log.info({"step": t + 1, **metrics.mean(), **(episodes.summary() if episodes else {})})
+            log.info({"step": t + 1, **metrics.mean(), **(episodes.summary() if episodes else {}),
+                      **(phase_time if profile else {})})
 
         # Flush metrics to disk periodically so a crash doesn't wipe the history
         # and so in-memory accumulation stays bounded over 1B steps.

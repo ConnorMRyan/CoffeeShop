@@ -80,11 +80,12 @@ class SharedExperienceBuffer:
     ``log(priority * gamma_time ** (now - timestamp))`` without the ``now`` part.
     """
 
-    def __init__(self, capacity: int = 10_000, gamma_time: float = 0.999) -> None:
+    def __init__(self, capacity: int = 10_000, gamma_time: float = 0.999, keep_next_obs: bool = True) -> None:
         self.capacity = capacity
         # Using a heap to automatically sort by highest priority
         self._storage: List[PrioritizedMemory] = []
         self.gamma_time = gamma_time
+        self.keep_next_obs = keep_next_obs
 
     def _rank(self, priority: float, timestamp: int) -> float:
         if priority <= 0:
@@ -105,7 +106,7 @@ class SharedExperienceBuffer:
                 batch.rewards[t],
                 batch.terminated[t],
                 batch.truncated[t],
-                batch.next_observations[t],
+                batch.next_observations[t] if self.keep_next_obs else {},
                 batch.infos[t] if batch.infos else {}
             )
             item = PrioritizedMemory(priority, timestamp, transition, self._rank(priority, timestamp),
@@ -132,6 +133,29 @@ class SharedExperienceBuffer:
 
         return self._to_batch(heapq.nlargest(n, self._storage, key=effective_priority))
 
+    def prepare_sample(self, min_outcome: float = -math.inf, source: str | None = None,
+                       weigh: Callable[[bytes], float] | None = None) -> Tuple[np.ndarray, np.ndarray] | None:
+        """Precompute eligible memory indices and normalized sampling probabilities."""
+        ranks = np.array([
+            m.rank if m.outcome >= min_outcome and (source is None or source in m.data[0]) else -math.inf
+            for m in self._storage
+        ])
+        if weigh is not None:
+            factors = np.array([weigh(m.key()) if r > -math.inf else 0.0 for m, r in zip(self._storage, ranks)])
+            with np.errstate(divide="ignore"):
+                ranks = ranks + np.log(factors)
+        valid = np.flatnonzero(np.isfinite(ranks))
+        if valid.size == 0:
+            return None
+        weights = np.exp(ranks[valid] - ranks[valid].max())
+        return valid, weights / weights.sum()
+
+    def sample_prepared(self, prepared: Tuple[np.ndarray, np.ndarray], n: int = 32) -> ExperienceBatch:
+        """Draw ``n`` memories using precomputed ``(indices, probabilities)`` from ``prepare_sample``."""
+        valid, probs = prepared
+        picks = np.random.choice(valid, size=n, p=probs)
+        return self._to_batch([self._storage[i] for i in picks])
+
     def sample(self, n: int = 32, min_outcome: float = -math.inf,
                source: str | None = None, weigh: Callable[[bytes], float] | None = None) -> ExperienceBatch:
         """Draw ``n`` memories at random, in proportion to their decayed priority.
@@ -143,19 +167,10 @@ class SharedExperienceBuffer:
         Memories with no priority are never drawn, so the batch is empty when
         nothing in the buffer is worth sharing.
         """
-        ranks = np.array([
-            m.rank if m.outcome >= min_outcome and (source is None or source in m.data[0]) else -math.inf
-            for m in self._storage
-        ])
-        if weigh is not None:
-            factors = np.array([weigh(m.key()) if r > -math.inf else 0.0 for m, r in zip(self._storage, ranks)])
-            with np.errstate(divide="ignore"):
-                ranks = ranks + np.log(factors)
-        if not np.isfinite(ranks).any():
+        prepared = self.prepare_sample(min_outcome=min_outcome, source=source, weigh=weigh)
+        if prepared is None:
             return ExperienceBatch()
-        weights = np.exp(ranks - ranks.max())
-        picks = np.random.choice(len(ranks), size=n, p=weights / weights.sum())
-        return self._to_batch([self._storage[i] for i in picks])
+        return self.sample_prepared(prepared, n=n)
 
     @staticmethod
     def _to_batch(memories: List[PrioritizedMemory]) -> ExperienceBatch:

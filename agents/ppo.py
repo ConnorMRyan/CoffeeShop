@@ -12,6 +12,14 @@ from tensordict import TensorDict, MemoryMappedTensor
 
 from models.common import ImageNet
 
+
+def _to_obs_tensor(obs: Any, device: torch.device) -> torch.Tensor:
+    """Move an observation to ``device``, keeping ``uint8`` images compact."""
+    t = torch.as_tensor(obs)
+    if t.dtype != torch.uint8 and t.dtype != torch.float32:
+        t = t.to(torch.float32)
+    return t.to(device)
+
 @dataclass
 class PPOConfig:
     lr: float = 3e-4
@@ -57,11 +65,12 @@ class ActorCritic(nn.Module):
         return dist, value
 
 class RolloutBuffer:
-    def __init__(self, capacity: int = 2048, obs_shape: tuple = (96,), act_dim: int = 1):
+    def __init__(self, capacity: int = 2048, obs_shape: tuple = (96,), act_dim: int = 1,
+                 obs_dtype: torch.dtype = torch.float32):
         self.capacity = capacity
         # Use MemoryMappedTensor for high-throughput zero-copy sharing
         self.data = TensorDict({
-            "obs": MemoryMappedTensor.empty((capacity, *obs_shape), dtype=torch.float32),
+            "obs": MemoryMappedTensor.empty((capacity, *obs_shape), dtype=obs_dtype),
             "act": MemoryMappedTensor.empty((capacity,), dtype=torch.long),
             "rew": MemoryMappedTensor.empty((capacity,), dtype=torch.float32),
             "val": MemoryMappedTensor.empty((capacity,), dtype=torch.float32),
@@ -136,7 +145,7 @@ def update_together(agents: Dict[str, "PPOAgent"], last_obs: Dict[str, Any]) -> 
     def update(aid: str) -> Dict[str, float]:
         agent = agents[aid]
         with torch.no_grad():
-            last = agent.model.critic(torch.as_tensor(last_obs[aid], dtype=torch.float32, device=agent.device)).item()
+            last = agent.model.critic(_to_obs_tensor(last_obs[aid], agent.device)).item()
         return agent.update(last_vals={aid: last}, generator=torch.Generator().manual_seed(seeds[aid]))
 
     threads = torch.get_num_threads()
@@ -191,15 +200,14 @@ class PPOAgent:
         # Buffers allocated on demand in store_transition() to support any number of agents
         obs_shape = obs_space.shape if hasattr(obs_space, "shape") and obs_space.shape is not None else (obs_dim,)
         self._obs_shape = obs_shape
+        self._obs_dtype = torch.uint8 if (hasattr(obs_space, "dtype") and obs_space.dtype == np.uint8) else torch.float32
         self.buffers: Dict[str, RolloutBuffer] = {}
 
     def act(self, obs: Dict[str, Any], deterministic: bool = False) -> Dict[str, Any]:
         """Return actions per agent_id."""
         actions = {}
         for aid, single_obs in obs.items():
-            # Ensure we are not creating new tensors on CPU and then moving to GPU in a loop
-            # single_obs is typically a numpy array from the wrapper
-            o = torch.as_tensor(single_obs, dtype=torch.float32, device=self.device)
+            o = _to_obs_tensor(single_obs, self.device)
             with torch.no_grad():
                 if self.config.defer_values:
                     dist, val = Categorical(logits=self.model.actor(o)), None
@@ -215,7 +223,7 @@ class PPOAgent:
         """Get the action distribution for the given observation."""
         dists = {}
         for aid, single_obs in obs.items():
-            o = torch.as_tensor(single_obs, dtype=torch.float32, device=self.device)
+            o = _to_obs_tensor(single_obs, self.device)
             with torch.no_grad():
                 dist, _ = self.model(o)
                 dists[aid] = dist.probs.cpu().numpy()
@@ -224,21 +232,15 @@ class PPOAgent:
     def store_transition(self, aid: str, obs: Any, act: int, reward: float, val: float, logp: float, terminal: bool,
                          cut_obs: Any = None):
         if aid not in self.buffers:
-            self.buffers[aid] = RolloutBuffer(capacity=4096, obs_shape=self._obs_shape)
+            self.buffers[aid] = RolloutBuffer(capacity=4096, obs_shape=self._obs_shape, obs_dtype=self._obs_dtype)
         self.buffers[aid].store(obs, act, reward, val, logp, terminal, cut_obs)
 
     def behavior_cloning_update(self, aid: str, obs_batch: torch.Tensor, act_batch: torch.Tensor, omega: Any) -> torch.Tensor:
-        """Calculate auxiliary distillation loss."""
-        # Assume tensors are already on the correct device and float/long
-
-        # Simple BC: maximize log_prob of given actions
+        """Calculate auxiliary distillation loss using only the actor network for discrete PPO."""
+        if isinstance(self.model, ActorCritic):
+            return nn.functional.cross_entropy(self.model.actor(obs_batch), act_batch) * omega
         dist, _ = self.model(obs_batch)
-        logp = dist.log_prob(act_batch)
-        
-        # Loss modulated by omega.
-        loss = -(logp.mean() * omega)
-        
-        return loss
+        return -(dist.log_prob(act_batch).mean() * omega)
 
     def _fill_in_values(self, buf: RolloutBuffer) -> None:
         # The critic hasn't changed since these steps were played, so this is what act() would have said
@@ -251,7 +253,7 @@ class PPOAgent:
         """What the critic expected after each step where an episode was cut short."""
         if not buf.cut_obs:
             return {}
-        obs = torch.stack([torch.as_tensor(o, dtype=torch.float32) for o in buf.cut_obs.values()])
+        obs = torch.stack([_to_obs_tensor(o, torch.device("cpu")) for o in buf.cut_obs.values()])
         with torch.no_grad():
             vals = torch.cat([self.model.critic(part.to(self.device)).squeeze(-1).cpu() for part in obs.split(512)])
         return dict(zip(buf.cut_obs, vals.tolist()))
@@ -294,8 +296,10 @@ class PPOAgent:
         if total_steps == 0:
             return {"loss_policy": 0.0, "loss_value": 0.0}
 
-        # tensordict Integration: Single line cat and move to device
-        data = torch.cat(all_data, dim=0).to(self.device)
+        # Skip concatenating when a single agent owns this PPOAgent (the standard case)
+        data = all_data[0] if len(all_data) == 1 else torch.cat(all_data, dim=0)
+        if data.device != self.device:
+            data = data.to(self.device)
 
         # Dataset for minibatch updates using TensorDict
         indices = torch.randperm(total_steps, generator=generator)

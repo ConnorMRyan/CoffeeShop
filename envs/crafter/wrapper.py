@@ -20,6 +20,7 @@ except Exception:                       # pragma: no cover
     _CRAFTER_AVAILABLE = False
 
 IMAGE_SHAPE = (3, 64, 64)
+_RAW_SHAPE = (64, 64, 3)
 _OBS_DIM = 3 * 64 * 64
 _ACTION_DIM = 17
 
@@ -71,8 +72,8 @@ class _Game:
 
 
 def _encode(raw_obs: np.ndarray) -> torch.Tensor:
-    """Height x width x channel bytes to a flat channel-first tensor from 0 to 1."""
-    return (torch.as_tensor(raw_obs).permute(2, 0, 1).to(torch.float32) / 255.0).reshape(-1)
+    """Keep Crafter frames as HWC ``uint8`` tensors (4x smaller and zero-copy into ``channels_last`` convs)."""
+    return torch.as_tensor(raw_obs)
 
 
 def _serve(pipe, *args) -> None:  # pragma: no cover - runs in another process
@@ -134,7 +135,7 @@ class CrafterSocialWrapper(SocialEnvWrapper):
 
     @property
     def obs_space(self) -> gym.Space:
-        return gym.spaces.Box(0.0, 1.0, (_OBS_DIM,), np.float32)
+        return gym.spaces.Box(0, 255, _RAW_SHAPE, np.uint8)
 
     @property
     def act_space(self) -> gym.Space:

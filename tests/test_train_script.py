@@ -70,12 +70,20 @@ def test_copying_only_from_yourself(tmp_path):
     # Record whose steps each agent copies, from inside the training process
     (tmp_path / "sitecustomize.py").write_text(
         "from core_marl.experience_buffer import SharedExperienceBuffer as B\n"
-        "sample = B.sample\n"
-        "def spy(self, *a, source=None, **k):\n"
-        "    out = sample(self, *a, source=source, **k)\n"
-        "    print('COPIED', source, sorted({x for o in out.observations for x in o}), flush=True)\n"
+        "prepare, draw = B.prepare_sample, B.sample_prepared\n"
+        "sources = {}\n"
+        "def spy_prepare(self, *a, source=None, **k):\n"
+        "    out = prepare(self, *a, source=source, **k)\n"
+        "    if out is None:\n"
+        "        print('COPIED', source, [], flush=True)\n"
+        "    else:\n"
+        "        sources[id(out)] = source\n"
         "    return out\n"
-        "B.sample = spy\n")
+        "def spy_draw(self, prepared, *a, **k):\n"
+        "    out = draw(self, prepared, *a, **k)\n"
+        "    print('COPIED', sources[id(prepared)], sorted({x for o in out.observations for x in o}), flush=True)\n"
+        "    return out\n"
+        "B.prepare_sample, B.sample_prepared = spy_prepare, spy_draw\n")
     printed = _train(tmp_path, 256, extra=["run.copy_from=self"], path=[tmp_path])
     copied = [line.split(" ", 2)[1:] for line in printed.splitlines() if line.startswith("COPIED")]
     assert {source for source, _ in copied} == {f"agent_{i}" for i in range(4)}

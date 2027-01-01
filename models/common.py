@@ -39,7 +39,11 @@ class NatureCNN(nn.Module):
 
 
 class ImageNet(nn.Module):
-    """``NatureCNN`` and one hidden layer, for flattened images with any leading dimensions."""
+    """``NatureCNN`` and one hidden layer, for flattened CHW or HWC images with any leading dimensions.
+
+    ``uint8`` inputs are converted to ``float32`` in ``[0, 1]`` inside the forward pass so buffers
+    can store raw bytes. ``HWC`` inputs avoid transposing back and forth before ``channels_last`` convs.
+    """
     def __init__(self, image_shape: Tuple[int, int, int], hidden_size: int, out_dim: int):
         super().__init__()
         self.image_shape = tuple(image_shape)
@@ -48,6 +52,23 @@ class ImageNet(nn.Module):
         self.to(memory_format=torch.channels_last)  # faster convolutions, same results
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        lead = x.shape[:-1]
-        images = x.reshape(-1, *self.image_shape).contiguous(memory_format=torch.channels_last)
+        c, h, w = self.image_shape
+        if x.ndim >= 3 and x.shape[-3:] == (h, w, c):
+            lead = x.shape[:-3]
+            images = x.reshape(-1, h, w, c).permute(0, 3, 1, 2)
+            if images.dtype == torch.uint8:
+                images = images.to(dtype=torch.float32, memory_format=torch.channels_last).div_(255.0)
+            elif images.dtype != torch.float32:
+                images = images.to(dtype=torch.float32, memory_format=torch.channels_last)
+            elif not images.is_contiguous(memory_format=torch.channels_last):
+                images = images.contiguous(memory_format=torch.channels_last)
+        else:
+            lead = x.shape[:-1]
+            images = x.reshape(-1, c, h, w)
+            if images.dtype == torch.uint8:
+                images = images.to(dtype=torch.float32, memory_format=torch.channels_last).div_(255.0)
+            else:
+                if images.dtype != torch.float32:
+                    images = images.to(dtype=torch.float32)
+                images = images.contiguous(memory_format=torch.channels_last)
         return self.net(images).reshape(*lead, -1)

@@ -14,6 +14,17 @@ from core_marl.experience_buffer import ExperienceBatch
 from models.common import ImageNet
 
 
+def _stack_obs(obs_list: List[Any], device: torch.device) -> torch.Tensor:
+    """Stack observations without widening uint8 images before the CNN sees them."""
+    if isinstance(obs_list[0], torch.Tensor):
+        t = torch.stack(obs_list)
+    else:
+        t = torch.as_tensor(np.stack(obs_list))
+    if t.dtype != torch.uint8 and t.dtype != torch.float32:
+        t = t.to(torch.float32)
+    return t.to(device)
+
+
 @dataclass
 class MediatorConfig:
     """Configuration for the CoffeeShop CoffeeShopMediator."""
@@ -142,6 +153,46 @@ class CoffeeShopMediator:
 
         return obs, rewards, terminated, truncated, infos
 
+    def _predict_values(self, obs_list: List[Any], chunk: int = 2048) -> torch.Tensor:
+        """Evaluate the critic on ``obs_list`` in chunks, with gradients disabled."""
+        if not obs_list:
+            return torch.empty(0, device=self.device)
+        preds = []
+        with torch.no_grad():
+            for i in range(0, len(obs_list), chunk):
+                obs_t = _stack_obs(obs_list[i:i + chunk], self.device)
+                preds.append(self.critic(obs_t).squeeze(-1))
+        return torch.cat(preds)
+
+    def _update_critic(self, all_obs: List[Any], all_rewards: List[float], all_dones: List[float],
+                       next_v: torch.Tensor, chunk: int = 2048) -> Tuple[torch.Tensor, float]:
+        """One gradient update over ``all_obs``, reusing precomputed ``next_v`` targets."""
+        n = len(all_obs)
+        if n == 0:
+            return torch.tensor([], device=self.device), 0.0
+
+        rew_t = torch.as_tensor(all_rewards, dtype=torch.float32, device=self.device)
+        done_t = torch.as_tensor(all_dones, dtype=torch.float32, device=self.device)
+        targets = rew_t + self.config.gamma * next_v * (1 - done_t)
+
+        # One update on the whole batch, added up in parts so that images fit in memory
+        self.optimizer.zero_grad()
+        td_errors, loss = [], 0.0
+        for i in range(0, n, chunk):
+            part = slice(i, i + chunk)
+            obs_t = _stack_obs(all_obs[part], self.device)
+            current_v = self.critic(obs_t).squeeze(-1)
+            target = targets[part]
+            td_errors.append(torch.abs(target - current_v).detach())
+            part_loss = nn.functional.mse_loss(current_v, target, reduction="sum") / n
+            part_loss.backward()
+            loss += part_loss.item()
+        # Add gradient clipping to prevent explosion in diverse multi-agent scenarios
+        torch.nn.utils.clip_grad_norm_(self.critic.parameters(), 1.0)
+        self.optimizer.step()
+
+        return torch.cat(td_errors), loss
+
     def evaluate_and_prioritize(self, batch: ExperienceBatch) -> Tuple[torch.Tensor, float]:
         """Compute TD-error for a batch of shared experiences, update critic, return priorities."""
         all_obs, all_next_obs, all_rewards, all_dones = [], [], [], []
@@ -166,28 +217,8 @@ class CoffeeShopMediator:
         if len(all_obs) == 0:
             return torch.tensor([], device=self.device), 0.0
 
-        rew_t = torch.as_tensor(all_rewards, dtype=torch.float32, device=self.device).unsqueeze(-1)
-        done_t = torch.as_tensor(all_dones, dtype=torch.float32, device=self.device).unsqueeze(-1)
-
-        # One update on the whole batch, added up in parts so that images fit in memory
-        self.optimizer.zero_grad()
-        td_errors, loss, n = [], 0.0, len(all_obs)
-        for i in range(0, n, 2048):
-            part = slice(i, i + 2048)
-            obs_t, next_obs_t = (
-                torch.as_tensor(np.stack(x[part]), dtype=torch.float32, device=self.device) for x in (all_obs, all_next_obs))
-            with torch.no_grad():
-                target = rew_t[part] + self.config.gamma * self.critic(next_obs_t) * (1 - done_t[part])
-            current_v = self.critic(obs_t)
-            td_errors.append(torch.abs(target - current_v).detach())
-            part_loss = nn.functional.mse_loss(current_v, target, reduction="sum") / n
-            part_loss.backward()
-            loss += part_loss.item()
-        # Add gradient clipping to prevent explosion in diverse multi-agent scenarios
-        torch.nn.utils.clip_grad_norm_(self.critic.parameters(), 1.0)
-        self.optimizer.step()
-
-        return torch.cat(td_errors).squeeze(-1), loss
+        next_v = self._predict_values(all_next_obs)
+        return self._update_critic(all_obs, all_rewards, all_dones, next_v)
 
     def rate_experience(self, batch: ExperienceBatch) -> Tuple[ExperienceBatch, List[float], List[float], float]:
         """Split a batch into single-agent steps and rate how much each is worth copying.
@@ -206,21 +237,51 @@ class CoffeeShopMediator:
         Returns (steps, ratings, outcomes, critic loss).
         """
         steps, ratings, outcomes = ExperienceBatch(), [], []
+        all_obs, all_next_obs, all_rewards, all_dones = [], [], [], []
+        agent_slices: List[Tuple[str, List[int], List[float], int, int]] = []
+
         for aid in self.agent_ids:
             times = [t for t, obs in enumerate(batch.observations) if aid in obs]
             if not times:
                 continue
-            obs = np.stack([batch.observations[t][aid] for t in times])
-            nxt = np.stack([batch.next_observations[t].get(aid, batch.observations[t][aid]) for t in times])
-            with torch.no_grad():
-                v, next_v = (
-                    self.critic(torch.as_tensor(x, dtype=torch.float32, device=self.device)).squeeze(-1).tolist()
-                    for x in (obs, nxt)
-                )
-            earned = [
-                (batch.infos[t].get(aid, {}) if batch.infos else {}).get("raw_reward", batch.rewards[t].get(aid, 0.0))
-                for t in times
-            ]
+            start = len(all_obs)
+            earned: List[float] = []
+            for t in times:
+                obs_item = batch.observations[t][aid]
+                nxt_item = batch.next_observations[t].get(aid, obs_item)
+                raw_rew = (batch.infos[t].get(aid, {}) if batch.infos else {}).get("raw_reward", batch.rewards[t].get(aid, 0.0))
+                is_term = batch.terminated[t].get(aid, False)
+                is_trunc = hasattr(batch, 'truncated') and batch.truncated[t].get(aid, False)
+                all_obs.append(obs_item)
+                all_next_obs.append(nxt_item)
+                all_rewards.append(raw_rew)
+                all_dones.append(1.0 if (is_term and not is_trunc) else 0.0)
+                earned.append(raw_rew)
+            agent_slices.append((aid, times, earned, start, len(all_obs)))
+
+        if not all_obs:
+            return steps, ratings, outcomes, 0.0
+
+        # Evaluate obs once, and reuse V(obs[t+1]) wherever next_obs[t] is literally that same object
+        v_all = self._predict_values(all_obs)
+        next_v_all = torch.empty_like(v_all)
+        missing_idx: List[int] = []
+        missing_obs: List[Any] = []
+        for _, _, _, start, end in agent_slices:
+            for k in range(start, end):
+                if k + 1 < end and all_next_obs[k] is all_obs[k + 1]:
+                    next_v_all[k] = v_all[k + 1]
+                else:
+                    missing_idx.append(k)
+                    missing_obs.append(all_next_obs[k])
+        if missing_obs:
+            next_v_all[missing_idx] = self._predict_values(missing_obs)
+
+        v_list = v_all.tolist()
+        next_v_list = next_v_all.tolist()
+        for aid, times, earned, start, end in agent_slices:
+            v = v_list[start:end]
+            next_v = next_v_list[start:end]
             outcomes += self._episode_outcomes(aid, times, earned, batch, next_v[-1])
             ret, worth = next_v[-1], [0.0] * len(times)
             for i in reversed(range(len(times))):
@@ -231,13 +292,14 @@ class CoffeeShopMediator:
                     ret = 0.0
                 ret = earned[i] + self.config.gamma * ret
                 worth[i] = max(0.0, ret - v[i])
-            for t, w in zip(times, worth):
+            for t in times:
                 for name in ("observations", "actions", "rewards", "terminated", "truncated"):
                     getattr(steps, name).append({aid: getattr(batch, name)[t][aid]})
                 steps.next_observations.append({aid: batch.next_observations[t].get(aid, batch.observations[t][aid])})
                 steps.infos.append({})
             ratings += worth
-        _, loss = self.evaluate_and_prioritize(batch)
+
+        _, loss = self._update_critic(all_obs, all_rewards, all_dones, next_v_all)
         average = self._population_average()
         if average is not None:
             self._best = max(self._best, average)

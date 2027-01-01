@@ -22,6 +22,61 @@ def test_image_network_takes_one_image_or_many():
     assert sum(p.numel() for p in net.parameters()) < 1_000_000
 
 
+def test_image_network_matches_between_uint8_hwc_and_float_chw():
+    net = ActorCritic(3 * 64 * 64, 17, 32, image_shape=(3, 64, 64))
+    raw = torch.randint(0, 256, (4, 64, 64, 3), dtype=torch.uint8)
+    flat = (raw.permute(0, 3, 1, 2).to(torch.float32) / 255.0).reshape(4, -1)
+    dist_hwc, val_hwc = net(raw)
+    dist_chw, val_chw = net(flat)
+    torch.testing.assert_close(dist_hwc.probs, dist_chw.probs)
+    torch.testing.assert_close(val_hwc, val_chw)
+    single_dist, single_val = net(raw[1])
+    torch.testing.assert_close(single_dist.probs, dist_chw.probs[1])
+    torch.testing.assert_close(single_val, val_chw[1])
+
+
+def test_rate_experience_reuses_next_obs_and_matches_critic_update():
+    from envs.needle import NeedleWrapper
+    env = NeedleWrapper()
+    rng = np.random.default_rng(1)
+    obs = rng.random((21, env.obs_dim), dtype=np.float32)
+    # Chain obs[t] -> obs[t+1] identically, matching scripts/train.py
+    batch = ExperienceBatch(
+        [{"agent_0": obs[t]} for t in range(20)],
+        [{"agent_0": 0}] * 20,
+        [{"agent_0": float(rng.random())} for _ in range(20)],
+        [{"agent_0": t == 10} for t in range(20)],
+        [{"agent_0": False}] * 20,
+        [{"agent_0": obs[t + 1]} for t in range(20)],
+        [{}] * 20,
+    )
+    m1 = CoffeeShopMediator(env)
+    m2 = CoffeeShopMediator(env)
+    m2.critic.load_state_dict(m1.critic.state_dict())
+    _, loss_rate = m1.rate_experience(batch)[2:]
+    _, loss_eval = m2.evaluate_and_prioritize(batch)
+    assert loss_rate == pytest.approx(loss_eval, rel=1e-5)
+    for a, b in zip(m1.critic.parameters(), m2.critic.parameters()):
+        torch.testing.assert_close(a, b, atol=1e-5, rtol=1e-4)
+
+
+def test_shared_buffer_can_drop_next_obs_and_prepare_sampling():
+    from core_marl.experience_buffer import SharedExperienceBuffer
+    obs = torch.randint(0, 256, (64, 64, 3), dtype=torch.uint8)
+    batch = ExperienceBatch(
+        [{"a": obs}, {"a": obs}], [{"a": 1}, {"a": 2}], [{"a": 0.0}, {"a": 0.0}],
+        [{"a": False}, {"a": False}], [{"a": False}, {"a": False}],
+        [{"a": obs}, {"a": obs}], [{}, {}],
+    )
+    buf = SharedExperienceBuffer(capacity=10, keep_next_obs=False)
+    buf.add([1.0, 3.0], timestamp=0, batch=batch, outcomes=[1.0, 2.0])
+    assert all(m.data[5] == {} for m in buf._storage)
+    prepared = buf.prepare_sample(min_outcome=1.5, source="a")
+    assert prepared is not None
+    picked = buf.sample_prepared(prepared, n=5)
+    assert all(a["a"] == 2 for a in picked.actions)
+
+
 def test_critic_update_in_parts_matches_one_big_update():
     from envs.needle import NeedleWrapper
     mediator = CoffeeShopMediator(NeedleWrapper())
