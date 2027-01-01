@@ -20,6 +20,7 @@ class PPOConfig:
     update_epochs: int = 4
     minibatch_size: int = 64
     hidden_size: int = 64
+    bc_lr: float = 1e-3  # imitation step size at openness 1.0
 
 class ActorCritic(nn.Module):
     def __init__(self, obs_dim: int, act_dim: int, hidden_size: int):
@@ -140,6 +141,9 @@ class PPOAgent:
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.model = ActorCritic(obs_dim, act_dim, self.config.hidden_size).to(self.device)
         self.optimizer = torch.optim.Adam(self.model.parameters(), lr=self.config.lr)
+        # Imitation has its own optimizer, so the two don't disturb each other's
+        # running averages. SocialActor.imitate sets its step size from openness.
+        self.bc_optimizer = torch.optim.Adam(self.model.actor.parameters(), lr=self.config.bc_lr)
 
         # Buffers allocated on demand in store_transition() to support any number of agents
         obs_shape = obs_space.shape if hasattr(obs_space, "shape") and obs_space.shape is not None else (obs_dim,)

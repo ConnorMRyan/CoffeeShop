@@ -31,6 +31,9 @@ def make_env(name: str, params: Dict[str, Any], render_mode: Optional[str] = Non
     if name == "two_routes":
         from envs.two_routes.wrapper import TwoRoutesWrapper
         return TwoRoutesWrapper(**params)
+    if name == "needle":
+        from envs.needle.wrapper import NeedleWrapper
+        return NeedleWrapper(**params)
     raise ValueError(f"Unknown env name: {name!r}")
 
 def _env_idx(agent_id: str) -> int:

@@ -135,5 +135,47 @@ class CoffeeShopMediator:
 
         return td_errors.squeeze(-1), loss.item()
 
+    def rate_experience(self, batch: ExperienceBatch) -> Tuple[ExperienceBatch, List[float], float]:
+        """Split a batch into single-agent steps and rate how much each is worth copying.
+
+        A step's rating is how much better things went from there on than the
+        critic expected: ``max(0, return - V(obs))``. The whole way to a success
+        gets credit, and steps that led to a letdown get none. The return stops at
+        the end of the agent's episode, or falls back on the critic's estimate
+        where the batch or a time limit cuts the episode short.
+
+        Also trains the critic. Returns (steps, ratings, critic loss).
+        """
+        steps, ratings = ExperienceBatch(), []
+        for aid in self.agent_ids:
+            times = [t for t, obs in enumerate(batch.observations) if aid in obs]
+            if not times:
+                continue
+            obs = np.stack([batch.observations[t][aid] for t in times])
+            nxt = np.stack([batch.next_observations[t].get(aid, batch.observations[t][aid]) for t in times])
+            with torch.no_grad():
+                v, next_v = (
+                    self.critic(torch.as_tensor(x, dtype=torch.float32, device=self.device)).squeeze(-1).tolist()
+                    for x in (obs, nxt)
+                )
+            ret, worth = next_v[-1], [0.0] * len(times)
+            for i in reversed(range(len(times))):
+                t = times[i]
+                if batch.truncated[t].get(aid, False):
+                    ret = next_v[i]
+                elif batch.terminated[t].get(aid, False):
+                    ret = 0.0
+                info = batch.infos[t].get(aid, {}) if batch.infos else {}
+                ret = info.get("raw_reward", batch.rewards[t].get(aid, 0.0)) + self.config.gamma * ret
+                worth[i] = max(0.0, ret - v[i])
+            for t, w in zip(times, worth):
+                for name in ("observations", "actions", "rewards", "terminated", "truncated"):
+                    getattr(steps, name).append({aid: getattr(batch, name)[t][aid]})
+                steps.next_observations.append({aid: batch.next_observations[t].get(aid, batch.observations[t][aid])})
+                steps.infos.append({})
+            ratings += worth
+        _, loss = self.evaluate_and_prioritize(batch)
+        return steps, ratings, loss
+
     def close(self) -> None:
         self.env.close()

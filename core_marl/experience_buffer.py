@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import heapq
+import math
 from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Tuple
@@ -53,14 +54,19 @@ class PrioritizedMemory:
     timestamp: int
     data: Tuple[Any, ...]
     
+    rank: float  # log of the decayed priority, on a scale shared by all ages
+
     def __lt__(self, other):
-        # We want a min-heap to efficiently discard lowest priorities during add
-        return self.priority < other.priority
+        # We want a min-heap to efficiently discard the lowest ranks during add
+        return self.rank < other.rank
 
 class SharedExperienceBuffer:
     """Centralized buffer that holds prioritized shared memories.
     
-    Memories are prioritized by TD-error, and penalized by age (recency decay).
+    Memories are ranked by priority, decayed by age, both when sampling and when
+    evicting. Every memory decays at the same rate, so which of two is worth more
+    never changes with time. That lets the heap store one fixed rank per memory:
+    ``log(priority * gamma_time ** (now - timestamp))`` without the ``now`` part.
     """
 
     def __init__(self, capacity: int = 10_000, gamma_time: float = 0.999) -> None:
@@ -69,8 +75,13 @@ class SharedExperienceBuffer:
         self._storage: List[PrioritizedMemory] = []
         self.gamma_time = gamma_time
 
+    def _rank(self, priority: float, timestamp: int) -> float:
+        if priority <= 0:
+            return -math.inf
+        return math.log(priority) - timestamp * math.log(self.gamma_time)
+
     def add(self, priorities: List[float], timestamp: int, batch: ExperienceBatch) -> None:
-        """Add a batch of experiences with pre-computed TD-error priorities."""
+        """Add a batch of experiences with pre-computed priorities."""
         for t, priority in enumerate(priorities):
             # Extract individual transition
             transition = (
@@ -82,15 +93,14 @@ class SharedExperienceBuffer:
                 batch.next_observations[t],
                 batch.infos[t] if batch.infos else {}
             )
-            item = PrioritizedMemory(priority, timestamp, transition)
+            item = PrioritizedMemory(priority, timestamp, transition, self._rank(priority, timestamp))
             
             if len(self._storage) < self.capacity:
                 heapq.heappush(self._storage, item)
             else:
                 # Use heappushpop to maintain capacity efficiently.
-                # Since index 0 is the smallest priority (min-heap),
-                # heappushpop will replace the smallest with the new one if new is larger,
-                # or keep the smallest and discard the new one if new is even smaller.
+                # Index 0 has the smallest rank, so the new memory replaces it
+                # if it ranks higher, and is discarded if it ranks lower.
                 heapq.heappushpop(self._storage, item)
 
     def sample_top(self, current_time: int, n: int = 32) -> ExperienceBatch:
@@ -104,11 +114,26 @@ class SharedExperienceBuffer:
             age = max(0, current_time - mem.timestamp)
             return mem.priority * (self.gamma_time ** age)
 
-        top_n = heapq.nlargest(n, self._storage, key=effective_priority)
-        
+        return self._to_batch(heapq.nlargest(n, self._storage, key=effective_priority))
+
+    def sample(self, n: int = 32) -> ExperienceBatch:
+        """Draw ``n`` memories at random, in proportion to their decayed priority.
+
+        Memories with no priority are never drawn, so the batch is empty when
+        nothing in the buffer is worth sharing.
+        """
+        ranks = np.array([m.rank for m in self._storage])
+        if not np.isfinite(ranks).any():
+            return ExperienceBatch()
+        weights = np.exp(ranks - ranks.max())
+        picks = np.random.choice(len(ranks), size=n, p=weights / weights.sum())
+        return self._to_batch([self._storage[i] for i in picks])
+
+    @staticmethod
+    def _to_batch(memories: List[PrioritizedMemory]) -> ExperienceBatch:
         obs_list, act_list, rew_list, term_list, trunc_list, next_obs_list, infos_list = [], [], [], [], [], [], []
         
-        for mem in top_n:
+        for mem in memories:
             obs, actions, rewards, terminated, truncated, next_obs, infos = mem.data
             obs_list.append(obs)
             act_list.append(actions)

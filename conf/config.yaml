@@ -29,6 +29,8 @@ run:
   meeting_interval_end: 5000      # linear warmup target; set equal to meeting_interval to disable
   meeting_interval_warmup: 200000 # steps over which to linearly scale the interval
 
+  imitation_steps: 8              # steps of learning from shared experience per meeting
+
   checkpoint_interval: 50000      # save a checkpoint every N steps (rank-0 only)
   resume_checkpoint: null         # filename inside checkpoints/<run_id>/ to resume from, or null
   metrics_flush_interval: 10000   # flush metrics to disk every N steps
