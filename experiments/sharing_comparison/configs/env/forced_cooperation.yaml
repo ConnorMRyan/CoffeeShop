@@ -1,0 +1,13 @@
+# Forced Cooperation Overcooked Layout
+# Two isolated rooms connected only by a shared counter column.
+# Agent 0 (left room): onion dispenser, dish dispenser.
+# Agent 1 (right room): pot, serving location.
+# Neither agent can score without the other — items must be passed
+# across the center counter to complete any soup delivery.
+name: overcooked
+params:
+  layout_name: forced_cooperation
+  horizon: 400
+  reward_shaping_factor: 1.0
+  inactivity_penalty_magnitude: 0.01
+  inactivity_steps: 3

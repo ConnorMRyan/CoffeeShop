@@ -252,7 +252,7 @@ Averaging is a real problem when agents only copy, and labels fix it. Once PPO t
 - Needle maze: [`results/sharing_checks.md`](results/sharing_checks.md)
 - Poison tests and earned trust: [`results/poison_test.md`](results/poison_test.md)
 - Two routes: [`results/two_routes.md`](results/two_routes.md) and [`results/strategies.md`](results/strategies.md)
-- Overcooked: [results by seed](https://github.com/ConnorMRyan/CoffeeShop/blob/05db3ade05ab508988cadc7dc06a1a1578580e32/experiments/sharing_comparison/RESULTS.md), with the runs of the [first](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53055658180), [second](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53078698347), [third](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53099298911) and [fourth](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53146272608) tests
+- Overcooked: [results by seed](experiments/sharing_comparison/RESULTS.md) and [code](experiments/sharing_comparison/README.md), with the runs of the [first](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53055658180), [second](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53078698347), [third](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53099298911) and [fourth](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53146272608) tests
 
 ---
 

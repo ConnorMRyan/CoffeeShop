@@ -1,0 +1,5 @@
+# NetHack Env Config
+name: nethack
+params:
+  num_agents: 1
+  seed: 42

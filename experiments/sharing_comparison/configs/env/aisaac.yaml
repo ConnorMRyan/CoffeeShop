@@ -1,0 +1,5 @@
+# AIsaac (Stub) Env Config
+name: aisaac
+params:
+  num_agents: 2
+  seed: 42
