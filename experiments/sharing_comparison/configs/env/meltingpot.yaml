@@ -1,0 +1,6 @@
+# Melting Pot Env Config
+name: meltingpot
+params:
+  scenario: clean_up
+  num_agents: 2
+  seed: 42

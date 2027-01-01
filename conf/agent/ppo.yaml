@@ -2,6 +2,7 @@
 name: ppo
 seed: 42
 lr: 3e-4
+bc_lr: 4e-3   # copying step size at openness 1; run.openness scales it. See results/openness.md
 gamma: 0.99
 lam: 0.95
 clip_eps: 0.2

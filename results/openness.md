@@ -1,135 +1,112 @@
-# Learned openness against a fixed setting
+# Making the default openness strong enough
 
-The central claim of [COFFEESHOP.MD](../COFFEESHOP.MD) is that agents do better when each one learns
-how open to be than at a fixed openness. This is the first test of it, in the needle and trap mazes.
+At the default openness of 0.2, blind agents reached the needle maze's exit only 2% of the time
+([fix_ablation.md](fix_ablation.md)). The cause was the speed of copying, not openness as an idea.
 
-**Short answer**
+**What changed:** the copying learning rate at openness 1 (`agent.bc_lr`) goes from 0.001 to 0.004.
+Default openness stays 0.2. The same test now gives **98%**.
 
-1. **The paper's rule, as written, does not beat a fixed setting.** Averaged over training it scored
-   30%, against 44% for the best fixed setting. It starts at 0.5 and barely moves.
-2. **A retuned version does.** Starting at 0.9 and moving 10 times faster, it scored 50%, and 88%
-   at the end of training against 68% for the best fixed setting there.
-3. **Nearly all of that comes from late attacks.** Agents close up once they are good, so a saboteur
-   who arrives later does much less damage. Without a saboteur it is level at best in the needle maze.
-4. **Lowering openness on a timetable works just as well** for the retuned version. So the gain comes from being open
-   early and closed later, not from agents reading their own state. The timetable was copied from
-   the learning runs, though, and learning found it without being told.
+**The catch:** agents that copy faster also pick up bad habits faster. Turn on
+`mediator.earned_trust` if any agent might misreport its rewards.
 
-## The rule
+## Why change the rate and not openness
 
-`core_marl/openness.py`, brought over from the original implementation (commit `ca9e548`). At each
-meeting an agent looks at the spread (variance) of its own value estimates since the last one:
+Each copying step uses a learning rate of `openness x bc_lr`, so raising either one does the same
+thing: openness 0.2 at the new rate trains like 0.8 at the old one. Raising the rate keeps the middle
+of the dial useful and leaves room above it.
 
-- Above 0.05: openness goes up, by less if the mediator's critic is doing badly.
-- Otherwise: openness goes down.
-- No reward at all and almost no spread: back to the start.
-
-| | Starts at | Limits | Step per meeting (logits) |
-|---|---|---|---|
-| `paper` | 0.5 | 0.05 to 0.75 | 0.01 |
-| `fast` | 0.5 | 0.05 to 0.75 | 0.1 |
-| `high` | 0.9 | 0.05 to 0.95 | 0.1 |
-
-Runs here have 40 to 48 meetings, so `paper` can move by at most about 0.1. `fast` and `high` were
-set after one trial run on seed 100, before the runs below.
-
-## Results
-
-16 seeds, 720 jobs, 960 runs. The measures, and how the best fixed setting is picked, were fixed in
-the script before the main runs. "Late" saboteurs start halfway. "Forgets" means the blind agents are
-reset halfway.
-
-**Main measure: success averaged over training**
-
-| | No saboteur | Forgets | Late, inverted | Late, boasts | Trap maze | All five |
-|---|---|---|---|---|---|---|
-| Fixed 0.2 | 1% | 0% | 0% | 0% | 31% | 6% |
-| Fixed 0.35 | 28% | 1% | 8% | 3% | 34% | 15% |
-| Fixed 0.5 | 46% | 13% | 29% | 15% | 37% | 28% |
-| Fixed 0.75 | 63% | 36% | 33% | 19% | 42% | 39% |
-| Fixed 0.9 | 67% | 43% | 31% | 22% | 48% | 42% |
-| Fixed 1.0 | 70% | 48% | 31% | 24% | 46% | 44% |
-| Learned, `paper` | 46% | 13% | 31% | 18% | 40% | 30% |
-| Learned, `fast` | 48% | 9% | 43% | 37% | 41% | 36% |
-| **Learned, `high`** | 68% | 37% | 54% | 40% | 52% | **50%** |
-
-**Success at the end**
-
-| | No saboteur | Forgets | Late, inverted | Late, boasts | Trap maze | All five |
-|---|---|---|---|---|---|---|
-| Fixed 0.2 | 8% | 0% | 0% | 0% | 57% | 13% |
-| Fixed 0.35 | 93% | 8% | 24% | 11% | 71% | 41% |
-| Fixed 0.5 | 97% | 83% | 50% | 30% | 79% | 68% |
-| Fixed 0.75 | 98% | 95% | 25% | 0% | 87% | 61% |
-| Fixed 0.9 | 99% | 96% | 8% | 0% | 89% | 58% |
-| Fixed 1.0 | 99% | 97% | 1% | 0% | 82% | 56% |
-| Learned, `paper` | 97% | 82% | 59% | 38% | 84% | 72% |
-| Learned, `fast` | 97% | 75% | 92% | 89% | 87% | 88% |
-| **Learned, `high`** | 98% | 93% | 83% | 71% | 95% | **88%** |
-
-**Against the best fixed setting.** The best fixed setting is picked on seeds 0 to 7 and compared on
-seeds 8 to 15. In points, with 95% bootstrap intervals, paired by seed:
-
-| | `paper`, over training | `high`, over training | `high`, at the end |
-|---|---|---|---|
-| No saboteur | -23 (-27 to -20) | -2 (-3 to -1) | 0 (0 to 0) |
-| Forgets halfway | -36 (-39 to -33) | -10 (-12 to -8) | -4 (-4 to -3) |
-| Late, inverted | -3 (-9 to +2) | +20 (+18 to +22) | +30 (+23 to +35) |
-| Late, boasts | -6 (-11 to -2) | +15 (+14 to +17) | +42 (+37 to +47) |
-| Trap maze | -9 (-20 to 0) | +6 (-1 to +13) | +11 (+2 to +23) |
-| **One setting for all five** | **-16 (-20 to -12)** | **+5 (+4 to +7)** | **+20 (+17 to +23)** |
-
-The first five rows let the fixed setting be different in each world, which nobody could know in advance.
-
-## The cap isn't what held it back
-
-The paper's rule never got near 0.75: no agent went above 0.51. Openness almost only falls, because
-in these mazes agents rarely have a spread of estimates above 0.05. So where it *starts* decides how
-open agents ever get, and 0.5 is too low to learn quickly.
-
-## Where the gain comes from
-
-Two controls, each replacing the learning with something that can't react:
-
-- **Flat:** fixed at the average openness that the learning run with the same seed had.
-- **Timed:** everyone follows the average openness, meeting by meeting, that the rule had when nothing
-  went wrong. It was added after seeing the main results.
-
-Average over all five worlds, 16 seeds, in points:
-
-| | Over training | At the end |
+| Openness, new rate | Reaches the exit | Each seed |
 |---|---|---|
-| `paper` minus flat | +1 (0 to +3) | +4 (+1 to +7) |
-| `fast` minus flat | +17 (+15 to +19) | +30 (+26 to +35) |
-| `high` minus flat | +12 (+11 to +13) | +25 (+24 to +27) |
-| `fast` minus timed | +4 (+2 to +6) | +19 (+16 to +22) |
-| `high` minus timed | 0 (-1 to +2) | -1 (-3 to 0) |
+| 0.05 | 1% | 10 0 0 0 0 0 0 0 0 0 |
+| **0.2 (default)** | **98%** | 98 98 98 98 98 97 98 98 98 98 |
+| 0.75 | 99% | 100 100 100 99 99 100 100 100 100 100 |
 
-- **Changing over time matters a lot.** At the same average level, going from open to closed beats staying put.
-- **Reacting matters only for `fast`.** Most of its 19 points come from agents that forget everything:
-  they end at 76%, against 11% on the timetable, which has already closed by then. `high` closes late
-  enough that its timetable copes too (92%, against 93% with learning).
-- The timetable was even a little better than `high` against late boasts (78% against 71%).
+10 seeds, 10,240 steps, everyone's steps shared. With the same settings at 0.2, picking at random gives
+72% and picking by surprise 0%.
+
+Other ways to copy more also work. Four times as many copying steps per meeting gave 99% in the small
+setup, but each one costs compute. Training longer works too: three times the steps reached 99% before.
+
+## At the real training sizes
+
+The maze tests use small networks (64 wide) that meet every 256 steps. `conf/` uses 512 and meets every
+1,000 steps, rising to 5,000. These runs copy those sizes, at openness 0.2 for 40,000 steps, 4 seeds:
+
+| Meetings every | Copying rate | Steps to pass 50% | Average over the last quarter |
+|---|---|---|---|
+| 1,000 | 0.001 (old) | 14,000 to 18,000 | 93% |
+| 1,000 | 0.002 | 8,000 | 95% |
+| 1,000 | **0.004 (new)** | 4,000 | 90% |
+| 1,000 | 0.008 | 2,000 to 3,000 | 96% |
+| 5,000 | 0.001 (old) | never | 3% |
+| 5,000 | **0.004 (new)** | 20,000 | 74% |
+
+- The old default did learn at these sizes when meetings were frequent, only about four times slower.
+  The 2% belongs to the small setup.
+- With meetings 5,000 steps apart, as in a long run, it learned almost nothing in the time given.
+- Success wobbles at these sizes, at every rate, so small gaps in the last column mean little.
+
+## In the other toy worlds
+
+[picking_advice.md](picking_advice.md) already tried openness 0.8 at the old rate, which trains the same as
+today's default. Success with today's sharing, 8 agents:
+
+| | Old default | Same strength as the new default |
+|---|---|---|
+| Trap maze | 57% | 93% |
+| Two-route maze | 80% | 100% |
+| Two-route fog | 96% | 98% |
+| Two-route steering | 88% | 89% |
+
+So stronger copying helped or made no difference in all four, including the trap maze, where a route
+that works for one agent fails for another.
+
+## With a bad agent
+
+Small setup, 12,288 steps, 5 seeds, openness 0.2. Each cell is "no defence / earned trust":
+
+| Case | 0.001 (old) | 0.002 | **0.004 (new)** | 0.008 |
+|---|---|---|---|---|
+| No bad agent | 37% / 13% | 96% / 96% | **99% / 98%** | 99% / 98% |
+| Everyone forgets halfway | 0% / 0% | 43% / 28% | **96% / 95%** | 98% / 97% |
+| Misreports from the start | 0% / 1% | 0% / 16% | **0% / 60%** | 0% / 95% |
+| Misreports from halfway | 0% / 0% | 44% / 27% | **18% / 98%** | 0% / 98% |
+| Boasts from halfway | 0% / 0% | 24% / 44% | **0% / 81%** | 0% / 75% |
+| Plays well first, then turns | 0% / 0% | 13% / 43% | **30% / 89%** | 0% / 77% |
+
+At the real sizes, 40,000 steps, 3 seeds:
+
+| Case | 0.001 (old) | **0.004 (new)** |
+|---|---|---|
+| Misreports from halfway | 75% / 74% | **0% / 72%** |
+| Everyone forgets halfway | 87% / 84% | **80% / 99%** |
+
+- **Without a defence, faster copying does more harm.** At the real sizes, a late attack took agents to
+  0% at the new rate, against 75% at the old one.
+- **Earned trust makes up for it,** and needs fast copying to work. It gives a teacher 24 meetings to
+  prove useful, and at the old rate in the small setup that was too short.
+- **0.008 isn't clearly better.** It learns sooner, but with no defence it lost everything in every
+  attack, and with trust it was worse in two of four.
+
+Earned trust stays off by default, because it has not been tried outside toy mazes.
 
 ## Limits
 
-- **No setting survives a saboteur who is there from the start.** Learned or fixed, all scored 0%
-  (8 seeds). Openness can't tell good advice from bad. Earned trust and picking advice can, partly
-  (see [picking_advice.md](picking_advice.md)).
-- **The average over five worlds depends on which worlds are in it.** Two of five have a late saboteur.
-- **The 0.05 threshold depends on the size of rewards**, and rewards here are 0 or 1. In Overcooked a
-  delivery pays 20, so the spread is far larger, and the earlier runs there had openness at about
-  0.65 to 0.75, not falling. The `high` rule would probably not close there without rescaling.
-- Toy worlds, and a saboteur who arrives exactly halfway. An earlier one would meet more open agents.
-- Fixed settings stop at 1.0, which was the best of them on average over training.
-- Today's sharing with its reward filter, and without earned trust or picking advice.
+- One maze and a scripted teacher. Another world may need a different rate, so treat 0.004 as a starting
+  point and check it there.
+- Rates were compared on the same few seeds that picked the winner, with only 3 or 4 at the real sizes.
+- Earlier write-ups used 0.001. Their scripts keep that value, so they still reproduce.
 
 ## Run it
 
 ```bash
-python experiments/openness_test.py --seeds 16 --out results/openness.json                                  # about 70 minutes on 4 cores
-python experiments/openness_test.py --timed results/openness.json --out results/openness_timed.json         # about 20 minutes
-python experiments/openness_test.py --out results/openness.json --report-only                               # tables only
+P="python experiments/poison_test.py --omega 0.2"
+$P --bc-lr 4e-3 --seeds 5 --defences none trust \
+   --cases clean relapse inverted inverted-late boast-late turncoat            # about 7 minutes on 4 cores
+$P --bc-lr 4e-3 --setup train --steps 40000 --seeds 4 --defences none --cases clean          # about 3 minutes
+$P --bc-lr 4e-3 --setup train --steps 40000 --seeds 4 --defences none --cases clean --meeting 5000
+$P --bc-lr 4e-3 --setup train --steps 40000 --seeds 3 --defences none trust --cases inverted-late relapse  # 11 minutes
+python experiments/fix_ablation.py --study rules --omegas 0.05 0.2 0.75 --bc-lr 4e-3 --scenarios all
 ```
 
-The rule is not wired into `scripts/train.py`, which still uses a fixed `run.openness`.
+Every run is in [openness.json](openness.json).

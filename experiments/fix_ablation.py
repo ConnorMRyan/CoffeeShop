@@ -132,7 +132,7 @@ def chance(right: np.ndarray, on_mistake: str, max_steps: int) -> float:
 
 
 def run(name: str, cfg: dict, scenario: str, omega: float, seed: int, steps: int, length: int | None = None,
-        on_mistake: str = "end", clone_steps: int = 8, meeting: int = 256) -> dict:
+        on_mistake: str = "end", clone_steps: int = 8, meeting: int = 256, bc_lr: float = 1e-3) -> dict:
     """``length`` None is the standard maze. Otherwise the seed also draws a path of that length."""
     torch.set_num_threads(1)
     Distribution.set_default_validate_args(False)  # input checks only; saves time
@@ -142,7 +142,7 @@ def run(name: str, cfg: dict, scenario: str, omega: float, seed: int, steps: int
     path = PATH_ACTIONS if length is None else random_path(length, size, seed)
     env = NeedleWrapper(n_agents=4, path_actions=path, size=size, on_mistake=on_mistake)
     blind = env.agent_ids[1:]
-    agents = {a: PPOAgent(env.obs_space, env.act_space, PPOConfig(lr=1e-3)) for a in blind}
+    agents = {a: PPOAgent(env.obs_space, env.act_space, PPOConfig(lr=1e-3, bc_lr=bc_lr)) for a in blind}
     actors = {a: SocialActor(ag, SocialActorConfig(id=a, omega_init=omega)) for a, ag in agents.items()}
     mediator = CoffeeShopMediator(env, MediatorConfig(shared_reward=False))
     shared = (SharedExperienceBuffer if cfg["aged_eviction"] else OldEvictionBuffer)(cfg.get("capacity", 5000))
@@ -225,7 +225,7 @@ def run(name: str, cfg: dict, scenario: str, omega: float, seed: int, steps: int
             "good_moves": float(np.mean([best_move[x.numpy().tobytes()] == int(m) for x, m in zip(o, u)])),
         })
     return {"arm": name, "scenario": scenario, "omega": omega, "length": length, "on_mistake": on_mistake, "seed": seed,
-            "steps": steps, "oracle_share": float(np.mean(oracle_share)),
+            "steps": steps, "bc_lr": bc_lr, "oracle_share": float(np.mean(oracle_share)),
             "updates": updates, "examples": examples, "wins": wins, "episodes": int(episodes), "curve": curve}
 
 
@@ -244,13 +244,15 @@ def main() -> None:
     p.add_argument("--on-mistake", choices=("end", "back"), default="end", help="what a wrong step does")
     p.add_argument("--seeds", type=int, default=10)
     p.add_argument("--steps", type=int, default=10_240)
+    p.add_argument("--bc-lr", type=float, default=1e-3,
+                   help="imitation learning rate at openness 1; was 1e-3 when this study ran, now 4e-3")
     p.add_argument("--workers", type=int, default=os.cpu_count())
     p.add_argument("--out", type=Path)
     a = p.parse_args()
     arms = {n: c for n, c in STUDIES[a.study].items() if not a.arms or n in a.arms}
     lengths = a.lengths or ([8, 15, 30] if a.study == "layouts" else [None])
     jobs = [dict(name=n, cfg=c, scenario=s, omega=w, seed=i, steps=a.steps, length=k,
-                 on_mistake=a.on_mistake)
+                 on_mistake=a.on_mistake, bc_lr=a.bc_lr)
             for i, k, s, w, (n, c) in itertools.product(range(a.seeds), lengths, a.scenarios, a.omegas, arms.items())]
     began = time.time()
     with mp.get_context("spawn").Pool(a.workers) as workers:

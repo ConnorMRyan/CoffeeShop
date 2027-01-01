@@ -16,6 +16,9 @@ the main code, with neural networks and the real sharing path.
 
 It is off by default. Turn it on with `mediator.picking_advice=true`.
 
+*These runs used a copying rate of 0.001. The default is now 0.004, so read the openness 0.8 columns as
+today's default of 0.2: see [openness.md](openness.md).*
+
 ## The rule
 
 `core_marl/advice.py`. Each agent looks only at its own episodes:

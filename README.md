@@ -1,132 +1,99 @@
-# ☕ CoffeeShop: Asynchronous Social Experience Sharing for MARL
+# CoffeeShop
 
 [![Tests](https://github.com/ConnorMRyan/CoffeeShop/actions/workflows/ci.yml/badge.svg)](https://github.com/ConnorMRyan/CoffeeShop/actions/workflows/ci.yml)
 
-CoffeeShop is a highly modular, Multi-Agent Reinforcement Learning (MARL) framework. It introduces the concept of **Asynchronous Social Experience Sharing**, allowing independently acting, decentralized agents to securely share transition data through a centralized, off-policy Mediator.
+CoffeeShop is an experimental framework for reinforcement learning agents that learn from each other. Each agent trains on its own with PPO and shares its experience through a central Mediator, which scores the steps that are worth copying. The experiments here ask when sharing helps, when it hurts, and what happens when one agent lies.
 
-Designed for robust research and rapid experimentation, CoffeeShop abstracts away boilerplate infrastructure, featuring strict environment contracts, hierarchical YAML configuration, and unified telemetry.
+**[Try the live demo](https://connorryan.dev/coffeeshop/)** in your browser, or read the story behind the main result in [The teacher who only shared the finish line](https://connorryan.dev/notes/finish-line/).
 
----
+![Two groups of eight agents in the same maze. The agents on their own have learned almost nothing, and the sharing agents have all learned the way to the exit.](docs/mazes.png)
 
-## ✨ Key Features
+*From the browser demo, a simpler version of the idea that doesn't run this repository's code. Yellow marks the path each agent has learned.*
 
-* **Asynchronous Social Experience Sharing:** Agents push high-value transitions to a central `PrioritizedBuffer`. A `CoffeeShopMediator` evaluates these memories and broadcasts them back to the population, gating low-quality or stale data.
-* **Dynamic Openness (ω):** Agents utilize a learned, continuous parameter ($\omega \in [0.05, 0.75]$) to dynamically weight how much they trust and clone the behaviors broadcasted by the Mediator.
-* **Hierarchical Configuration:** Powered by `OmegaConf`, experiments are entirely config-driven. Mix and match `agent`, `env`, `mediator`, and `trainer` parameters without touching Python code.
-* **Strict API Contracts:** The `SocialEnvWrapper` enforces a standardized dictionary-based API across vastly different environments (from grid-worlds to complex 3D simulators).
-* **Enterprise Telemetry:** Built-in graceful degradation for TensorBoard and Weights & Biases logging, including advanced metrics like **Population Diversity** (tracked via Jensen-Shannon Divergence).
+## What the experiments found
 
----
+All of these results except the last come from small toy worlds, mostly mazes, so they don't show that sharing works in larger environments.
 
-## 🏗️ Architecture Overview
+**Picking the right steps to share took success from 0% to 98%.** In a maze with one hidden 15-step path, three blind agents learned from a pool that included an expert's steps. Only the way steps were picked from the pool changed:
 
-The CoffeeShop architecture separates the RL logic from the communication layer, ensuring that agents can learn independently while benefiting from the collective experience of the swarm.
+| How steps were picked | Agents reaching the exit |
+| --- | --- |
+| The most surprising steps | 0% |
+| At random | 69% |
+| By how much better things went than expected | 98% |
 
-1. **The Swarm (Local Policies):** Decentralized agents (e.g., On-policy PPO) interact with their local environment instances. They maintain their own specific goals and observation spaces.
-2. **The Mediator (Centralized Critic):** A global, off-policy observer. It maintains a `PrioritizedBuffer` of shared experiences.
-3. **The Feedback Loop:** * Agents securely push high-reward transitions to the Mediator.
-    * The Mediator calculates a "Social Bonus" using its global value function.
-    * High-quality experiences are broadcast back to the agents, who incorporate them via an auxiliary Behavioral Cloning (BC) loss.
+Picking by surprise failed because nearly every pick was the same step, the last one before the exit. These are means of 10 seeds at openness 0.8, where openness sets how strongly agents copy. Lower openness learns much more slowly. [Full results](results/fix_ablation.md)
 
----
+**One lying agent can undo the learning.** When a saboteur began claiming false rewards halfway through training, success ended at 23% with no defense. It was 98% with earned trust (means of 3 seeds), where an agent copies one teacher at a time and drops it if copying doesn't pay off. Earned trust is weaker against a liar who is there from the start or exaggerates more, and it's slow with skills that take long to learn. [Full results](results/poison_test.md)
 
-## 📂 Repository Structure
+**Copying two good solutions can average them into a bad one.** Labeling each strategy, and teaching the labels before reward learning starts, kept both alive. [Full results](results/strategies.md)
 
-```text
-CoffeeShop/
-├── core_marl/           # The Brain: Communication and Experience Sharing
-│   ├── mediator.py          # Centralized critic and broadcasting logic
-│   ├── memory.py            # Prioritized replay buffer for social memories
-│   └── social_actor.py      # Bindings between global IDs and local policies
-├── agents/              # The Local Policies: RL Algorithms
-│   ├── ppo.py               # Flagship PPO with auxiliary BC loss and learned openness (ω)
-│   └── sac.py               # Continuous control off-policy baseline
-├── envs/                # The Domains: Strict API Contracts
-│   ├── base.py              # SocialEnvWrapper (Abstract Base Class)
-│   ├── overcooked/          # 2D Cooperative Gridworld
-│   ├── crafter/             # Open-world Survival
-│   ├── nethack/             # Roguelike benchmark
-│   ├── meltingpot/          # Cooperative social dilemmas
-│   └── aisaac/              # Complex reinforcement learning swarm (custom)
-├── utils/               # The Infrastructure: Factories and Telemetry
-│   ├── factory.py           # Centralized instantiation (make_env, make_actors)
-│   ├── evaluation.py        # N-agent dynamic evaluation loops
-│   ├── metrics.py           # System-wide calculations (e.g., JS Divergence)
-│   └── checkpointing.py     # Robust state-dict loading and saving
-├── configs/             # The State Management: OmegaConf YAMLs
-│   ├── agent/               
-│   ├── env/                 
-│   ├── mediator/            
-│   └── trainer/             
-├── coffeeshop/          # Execution layer: train, eval, playback entry points.
-│   ├── train.py             # Main orchestration loop
-│   ├── eval.py              # Cross-play and baseline benchmarking
-│   └── playback.py          # Visual debugging and GIF rendering
-└── tests/               # Unit and Integration Tests
-    ├── test_smoke.py        # 1k-step run-and-exit verification
-    ├── test_mediator_math.py # Verification of social trust bounds
-    └── test_mediator_manual.py # Manual mediator integration tests
-```
+**In Overcooked, sharing helped only where agents need each other.** In a kitchen where neither cook can score alone, sharing whole routes averaged 59 points, against 33 for agents that made the same updates from their own experience and 31 with neither. In an easier kitchen, learning from their own experience did far better than sharing, 135 against 66. These are means of 10 seeds. [Section 6.2 of the paper](COFFEESHOP.MD#62-overcooked-ai)
 
----
+## How it works
 
-## 📄 Research Context
+1. Each agent plays and learns with its own PPO network.
+2. Agents send their steps to a shared buffer. The Mediator's critic scores each step by how much better the rest of the episode went than it expected.
+3. At regular meetings, agents draw steps in proportion to those scores and learn to imitate them. Openness sets the size of each imitation step.
 
-For a detailed analysis of how CoffeeShop relates to existing MARL literature
-(QMIX, MAPPO, IPPO, off-policy distillation), see
-[COFFEESHOP_NOVELTY_ANALYSIS.md](./COFFEESHOP_NOVELTY_ANALYSIS.md).
+Optional defenses decide which shared steps an agent accepts: a reward filter, a dampener, earned trust, and a check against the agent's own experience. [`conf/mediator/default.yaml`](conf/mediator/default.yaml) switches them on and off.
 
----
+[COFFEESHOP.MD](COFFEESHOP.MD) is the draft paper, with the design, related work and limitations.
 
-## 🚀 Quick Start
+## Run it
 
-### Installation
-Clone the repository and install the required dependencies:
+You need Python 3.11 or 3.12 and [uv](https://docs.astral.sh/uv/).
+
 ```bash
 git clone https://github.com/ConnorMRyan/CoffeeShop.git
 cd CoffeeShop
-pip install -r requirements.txt
+uv sync
+uv run python scripts/train.py env=needle run.steps=5000
 ```
-*(Note: TensorBoard and Weights & Biases are optional dependencies. The framework will gracefully default to standard console logging if they are not installed).*
 
-### 1. Training a Population
-CoffeeShop uses a clean, dot-notation CLI driven by `OmegaConf`. You can override any nested parameter directly from the command line.
+That runs the real training script in a small built-in maze, on a CPU, in under a minute. It checks that everything works, but it's too short to solve the maze. Settings live in `conf/`, and any of them can be changed on the command line, as `run.steps` is here.
+
+To reproduce the picking result above, which takes about 15 minutes on four cores:
 
 ```bash
-# Quick check on CPU, in a small built-in maze
-python scripts/train.py env=needle run.steps=5000
-
-# Train on Crafter with specific overrides
-python scripts/train.py env=crafter run.steps=5000000
+uv run python experiments/fix_ablation.py --study picking
 ```
 
-### 2. Evaluating Checkpoints
-The evaluation utility dynamically scales to handle N-agent environments.
+Each page in [`results/`](results/) lists the commands behind its numbers.
+
+To train in a larger environment, install its extra first:
 
 ```bash
-# Evaluate cross-play between two different checkpoints
-python coffeeshop/eval.py --env overcooked --layout cramped_room \
-    --ckpt_a checkpoints/run_1/checkpoint_100k.pt \
-    --ckpt_b checkpoints/run_2/checkpoint_100k.pt \
-    --episodes 10
+uv sync --extra crafter
+uv run python scripts/train.py env=crafter run.steps=5000000
 ```
 
-### 3. Rendering Playback
-Generate `.gif` files to visually inspect policy behavior and coordination.
+## What's in it
+
+| Folder | Contents |
+| --- | --- |
+| `core_marl/` | The Mediator, the shared buffer, earned trust and advice picking |
+| `agents/` | The PPO agent |
+| `envs/` | Wrappers for the toy mazes, Overcooked, Crafter and NetHack |
+| `experiments/`, `results/` | The studies above, with their write-ups and raw data |
+| `scripts/train.py` | Training |
+| `conf/` | Settings |
+| `tests/` | Unit, property-based and training script tests |
+
+To add an environment, subclass `SocialEnvWrapper` in `envs/base.py` and add it to `make_env` in `scripts/train.py`. Observations, actions and rewards are dictionaries keyed by agent.
+
+## Not finished
+
+- There are no scored Crafter or NetHack results. NetHack has a single agent, so sharing does nothing there.
+- Learned openness, where agents set their own, isn't part of training yet. In toy mazes it protects against bad agents that turn up late, but otherwise a fixed setting does as well or better. [Results](results/learned_openness.md)
+- The SAC agent, the AIsaac environment and `scripts/evaluate.py` are placeholders.
+
+## Test it
 
 ```bash
-python coffeeshop/playback.py checkpoints/run_1/checkpoint_100k.pt \
-    --env overcooked \
-    --layout cramped_room \
-    --output syngergy_demo.gif
+uv run pytest tests/
 ```
 
----
+## More
 
-## 🛠️ Extending CoffeeShop
-
-### Adding a New Environment
-CoffeeShop can support any environment. Simply subclass `SocialEnvWrapper` in `envs/base.py` and implement the required abstract methods (`reset`, `step`, `get_global_obs`). Ensure that all observations, actions, and rewards use dictionaries keyed by `agent_id` (e.g., `{"agent_0": 1.5}`). Register your new wrapper in `utils/factory.py:make_env()`.
-
-### Tracking New Metrics
-All system-wide metrics are tracked in `utils/metrics.py`. The orchestration loop in `coffeeshop/train.py` automatically pulls these and broadcasts them to both TensorBoard and WandB simultaneously.
+CoffeeShop is by [Connor Ryan](https://connorryan.dev), under the [Apache 2.0 license](LICENSE).

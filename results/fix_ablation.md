@@ -28,6 +28,9 @@ expected from there. So it is a one-sided Monte Carlo advantage, not an episode-
 batch or time limit cuts an episode short, the critic's estimate fills in the rest. Drawing also
 discounts a score by its age. What gets shared is still single steps, not whole routes.
 
+*Results on this page use a copying rate of 0.001. The default is now 0.004, which takes openness 0.2
+from 2% to 98%: see [openness.md](openness.md).*
+
 **Openness** sets how strongly an agent copies. After the optimizer fix it multiplies the learning
 rate of each imitation step (0.001 at openness 1).
 

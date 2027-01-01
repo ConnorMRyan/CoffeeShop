@@ -20,7 +20,7 @@ class PPOConfig:
     update_epochs: int = 4
     minibatch_size: int = 64
     hidden_size: int = 64
-    bc_lr: float = 1e-3  # imitation step size at openness 1.0
+    bc_lr: float = 4e-3  # imitation step size at openness 1.0; see results/openness.md
 
 class ActorCritic(nn.Module):
     def __init__(self, obs_dim: int, act_dim: int, hidden_size: int):

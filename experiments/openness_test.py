@@ -19,6 +19,9 @@ Added after seeing the first results, and run with ``--timed <out>``:
                It changes over time just as much, but can't react to anything.
 - ``inverted`` and ``boast``: the two saboteurs, there from the start.
 
+The default copying rate rose from 1e-3 to 4e-3 after the main test, which makes the same openness
+four times as strong, so the comparison was repeated with ``--bc-lr 4e-3``.
+
 Worlds: the needle maze (``poison_test.py``) without a saboteur, with agents that forget
 everything halfway, and with two saboteurs that start halfway; and the 9x9 trap maze
 (``picking_test.py``).
@@ -27,7 +30,7 @@ Decided before the runs: the main measure is success averaged over the whole run
 Overcooked test, with success at the end as the second. The best fixed setting is chosen on
 the first half of the seeds and compared on the second half.
 
-    python experiments/openness_test.py --seeds 16 --out results/openness.json
+    python experiments/openness_test.py --seeds 16 --out results/learned_openness.json
 
 Finished runs are kept in ``<out>.partial``, so a stopped test picks up where it was.
 """
@@ -50,7 +53,8 @@ from experiments import picking_test, poison_test  # noqa: E402
 
 FIXED = (0.2, 0.35, 0.5, 0.75, 0.9, 1.0)
 RULES = {"paper": dict(), "fast": dict(rate=0.1), "high": dict(rate=0.1, start=0.9, high=0.95)}
-ARMS = [f"fixed-{w}" for w in FIXED] + list(RULES) + [f"{r}-flat" for r in RULES]
+FIXED_NEW = (0.05, 0.1, 0.2, 0.35, 0.5, 1.0)  # at bc_lr 4e-3, 0.05 to 0.25 copy as strongly as 0.2 to 1 at 1e-3
+ARMS = [f"fixed-{w}" for w in sorted({*FIXED, *FIXED_NEW})] + list(RULES) + [f"{r}-flat" for r in RULES]
 TIMED = ("fast-timed", "high-timed")
 FROM_START = ("inverted", "boast")
 NEEDLE = ("clean", "relapse", "inverted-late", "boast-late")
@@ -58,13 +62,13 @@ WORLDS = (*NEEDLE, "trap")
 
 
 def run(world: str, seed: int, steps: int, omega: float = 0.5, learn: OpennessConfig | None = None,
-        timetable: list | None = None) -> dict:
+        timetable: list | None = None, bc_lr: float = 1e-3) -> dict:
     if world == "trap":
-        r = picking_test.run("trap", "now", seed, steps or 10_240, 9, 8, omega, learn=learn, timetable=timetable)
+        r = picking_test.run("trap", "now", seed, steps or 10_240, 9, 8, omega, learn=learn, timetable=timetable, bc_lr=bc_lr)
         curve, end = r["curve"], r["success"]
     else:
         poison, start = poison_test.CASES[world]
-        r = poison_test.run(poison, start, "filter", seed, steps or 12_288, omega, learn=learn, timetable=timetable)
+        r = poison_test.run(poison, start, "filter", seed, steps or 12_288, omega, learn=learn, timetable=timetable, bc_lr=bc_lr)
         curve = [c["reach"] for c in r["curve"]]
         end = curve[-1]
     return {"world": world, "seed": seed, "during": float(np.mean(curve)), "end": end, "curve": curve,
@@ -73,13 +77,15 @@ def run(world: str, seed: int, steps: int, omega: float = 0.5, learn: OpennessCo
 
 def _job(job: tuple) -> list[dict]:
     """One fixed run, or a learning run and then its flat twin."""
-    world, seed, arm, steps, timetable = job
+    world, seed, arm, steps, timetable, bc_lr = job
     if timetable:
-        return [{"arm": arm, **run(world, seed, steps, timetable=timetable)}]
+        return [{"arm": arm, **run(world, seed, steps, timetable=timetable, bc_lr=bc_lr)}]
     if arm not in RULES:
-        return [{"arm": arm, **run(world, seed, steps, float(arm.split("-")[1]))}]
-    learned = run(world, seed, steps, learn=OpennessConfig(**RULES[arm]))
-    flat = run(world, seed, steps, float(np.mean(learned["omegas"])))
+        return [{"arm": arm, **run(world, seed, steps, float(arm.split("-")[1]), bc_lr=bc_lr)}]
+    learned = run(world, seed, steps, learn=OpennessConfig(**RULES[arm]), bc_lr=bc_lr)
+    if bc_lr != 1e-3:  # the flat twins were only run at the old rate
+        return [{"arm": arm, **learned}]
+    flat = run(world, seed, steps, float(np.mean(learned["omegas"])), bc_lr=bc_lr)
     return [{"arm": arm, **learned}, {"arm": f"{arm}-flat", **flat}]
 
 
@@ -89,14 +95,14 @@ def interval(diffs: np.ndarray, draws: int = 10_000) -> tuple[float, float]:
     return tuple(np.percentile(diffs[picks].mean(1), [2.5, 97.5]))
 
 
-def timed_jobs(rows: list[dict], seeds: int, steps: int) -> list[tuple]:
+def timed_jobs(rows: list[dict], seeds: int, steps: int, bc_lr: float) -> list[tuple]:
     """The jobs added later; ``rows`` is the finished main test, which the timetables come from."""
     def timetable(arm: str, world: str) -> list:
         own = "trap" if world == "trap" else "clean"
         return np.mean([r["omegas"] for r in rows if (r["arm"], r["world"]) == (arm[:-6], own)], axis=(0, 2)).tolist()
-    fixed = ("fixed-0.2", "fixed-0.5", "fixed-0.9")
-    return ([(w, s, arm, steps, timetable(arm, w)) for s in range(seeds) for w in WORLDS for arm in TIMED]
-            + [(w, s, arm, steps, None) for s in range(8) for w in FROM_START for arm in (*fixed, "fast", "high")])
+    fixed = ("fixed-0.2", "fixed-0.5", "fixed-0.9" if bc_lr == 1e-3 else "fixed-0.05")
+    return ([(w, s, arm, steps, timetable(arm, w), bc_lr) for s in range(seeds) for w in WORLDS for arm in TIMED]
+            + [(w, s, arm, steps, None, bc_lr) for s in range(8) for w in FROM_START for arm in (*fixed, "fast", "high")])
 
 
 def report(rows: list[dict]) -> None:
@@ -105,14 +111,15 @@ def report(rows: list[dict]) -> None:
     half = len(seeds) // 2
     for key in ("during", "end"):
         table = {(r["arm"], r["world"], r["seed"]): r[key] for r in rows}
-        score = {a: np.array([[table[a, w, s] for s in seeds] for w in worlds]) for a in ARMS}
+        arms = [a for a in ARMS if any(r["arm"] == a for r in rows)]
+        score = {a: np.array([[table[a, w, s] for s in seeds] for w in worlds]) for a in arms}
         # One more row: the average over all worlds, for "one setting everywhere"
         score = {a: np.vstack([x, x.mean(0)]) for a, x in score.items()}
         print(f"\nsuccess {'averaged over training' if key == 'during' else 'at the end'}, {len(seeds)} seeds\n"
               f"{'':12}" + "".join(f"{w:>15}" for w in (*worlds, "all worlds")))
-        for a in ARMS:
+        for a in arms:
             print(f"{a:12}" + "".join(f"{v:15.1%}" for v in score[a].mean(1)))
-        fixed = [f"fixed-{w}" for w in FIXED]
+        fixed = [a for a in arms if a.startswith("fixed")]
         print("\npaired differences in points, with 95% intervals; best fixed is chosen on the first half "
               "of the seeds and compared on the second")
         for i, w in enumerate((*worlds, "all worlds")):
@@ -120,6 +127,8 @@ def report(rows: list[dict]) -> None:
             for rule in RULES:
                 out = []
                 for other, part in ((best, slice(half, None)), (f"{rule}-flat", slice(None))):
+                    if other not in score:
+                        continue
                     d = 100 * (score[rule][i, part] - score[other][i, part])
                     low, high = interval(d)
                     out.append(f"vs {other:10} {d.mean():+6.1f} ({low:+6.1f} to {high:+6.1f})")
@@ -145,13 +154,14 @@ def report_timed(main_rows: list[dict], rows: list[dict]) -> None:
         for w in FROM_START:
             print(f"  {w} from the start: " + ", ".join(
                 f"{arm} {np.mean([r[key] for r in rows if (r['world'], r['arm']) == (w, arm)]):.0%}"
-                for arm in ("fixed-0.2", "fixed-0.5", "fixed-0.9", "fast", "high")))
+                for arm in ARMS if any((r["world"], r["arm"]) == (w, arm) for r in rows)))
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--seeds", type=int, default=16)
     p.add_argument("--steps", type=int, default=0, help="training steps per agent; default 12288 (needle), 10240 (trap)")
+    p.add_argument("--bc-lr", type=float, default=1e-3, help="copying rate at openness 1; now 4e-3 by default in training")
     p.add_argument("--workers", type=int, default=os.cpu_count())
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--timed", type=Path, help="run the jobs added later, given the results of the main test")
@@ -164,8 +174,9 @@ def main() -> None:
     partial = Path(f"{a.out}.partial")
     rows = [json.loads(line) for line in partial.read_text().splitlines()] if partial.exists() else []
     done = {(r["world"], r["seed"], r["arm"]) for r in rows}
-    jobs = (timed_jobs(main_rows, a.seeds, a.steps) if a.timed else
-            [(w, s, arm, a.steps, None) for s in range(a.seeds) for w in WORLDS for arm in ARMS if not arm.endswith("-flat")])
+    jobs = (timed_jobs(main_rows, a.seeds, a.steps, a.bc_lr) if a.timed else
+            [(w, s, arm, a.steps, None, a.bc_lr) for s in range(a.seeds) for w in WORLDS
+             for arm in [f"fixed-{x}" for x in (FIXED if a.bc_lr == 1e-3 else FIXED_NEW)] + list(RULES)])
     jobs = [j for j in jobs if j[:3] not in done]
     began = time.time()
     with mp.get_context("spawn").Pool(a.workers) as workers, partial.open("a") as f:
