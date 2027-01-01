@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, List, Tuple
 
 import numpy as np
 import torch
 import torch.nn as nn
 from torch.distributions import Categorical
 from tensordict import TensorDict, MemoryMappedTensor
+
+from models.common import ImageNet
 
 @dataclass
 class PPOConfig:
@@ -21,10 +24,17 @@ class PPOConfig:
     minibatch_size: int = 64
     hidden_size: int = 64
     bc_lr: float = 4e-3  # imitation step size at openness 1.0; see results/openness.md
+    image_shape: Tuple[int, int, int] | None = None  # (channels, height, width): read observations as images
+    defer_values: bool = False  # work out the values PPO needs in one batch, in update(), and not in act()
 
 class ActorCritic(nn.Module):
-    def __init__(self, obs_dim: int, act_dim: int, hidden_size: int):
+    def __init__(self, obs_dim: int, act_dim: int, hidden_size: int,
+                 image_shape: Tuple[int, int, int] | None = None):
         super().__init__()
+        if image_shape is not None:
+            self.actor = ImageNet(image_shape, hidden_size, act_dim)
+            self.critic = ImageNet(image_shape, hidden_size, 1)
+            return
         self.actor = nn.Sequential(
             nn.Linear(obs_dim, hidden_size),
             nn.Tanh(),
@@ -104,6 +114,27 @@ class RolloutBuffer:
     def __len__(self):
         return self.ptr
 
+def update_together(agents: Dict[str, "PPOAgent"], last_obs: Dict[str, Any]) -> List[Dict[str, float]]:
+    """Update several agents, side by side on a CPU, where small networks gain little from more threads each.
+
+    ``last_obs`` holds each agent's observation after the last step of its rollout.
+    """
+    seeds = {aid: int(torch.randint(2 ** 62, ())) for aid in agents}
+
+    def update(aid: str) -> Dict[str, float]:
+        agent = agents[aid]
+        with torch.no_grad():
+            last = agent.model.critic(torch.as_tensor(last_obs[aid], dtype=torch.float32, device=agent.device)).item()
+        return agent.update(last_vals={aid: last}, generator=torch.Generator().manual_seed(seeds[aid]))
+
+    threads = torch.get_num_threads()
+    workers = min(len(agents), threads)
+    if workers == 1 or any(agent.device.type != "cpu" for agent in agents.values()):
+        return [update(aid) for aid in agents]
+    with ThreadPoolExecutor(workers, initializer=torch.set_num_threads, initargs=(threads // workers,)) as pool:
+        return list(pool.map(update, agents))
+
+
 class PPOAgent:
     """PyTorch PPO agent."""
 
@@ -139,11 +170,11 @@ class PPOAgent:
         act_dim = self.act_space.n
 
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.model = ActorCritic(obs_dim, act_dim, self.config.hidden_size).to(self.device)
-        self.optimizer = torch.optim.Adam(self.model.parameters(), lr=self.config.lr)
+        self.model = ActorCritic(obs_dim, act_dim, self.config.hidden_size, self.config.image_shape).to(self.device)
+        self.optimizer = torch.optim.Adam(self.model.parameters(), lr=self.config.lr, fused=True)
         # Imitation has its own optimizer, so the two don't disturb each other's
         # running averages. SocialActor.imitate sets its step size from openness.
-        self.bc_optimizer = torch.optim.Adam(self.model.actor.parameters(), lr=self.config.bc_lr)
+        self.bc_optimizer = torch.optim.Adam(self.model.actor.parameters(), lr=self.config.bc_lr, fused=True)
 
         # Buffers allocated on demand in store_transition() to support any number of agents
         obs_shape = obs_space.shape if hasattr(obs_space, "shape") and obs_space.shape is not None else (obs_dim,)
@@ -158,11 +189,14 @@ class PPOAgent:
             # single_obs is typically a numpy array from the wrapper
             o = torch.as_tensor(single_obs, dtype=torch.float32, device=self.device)
             with torch.no_grad():
-                dist, val = self.model(o)
+                if self.config.defer_values:
+                    dist, val = Categorical(logits=self.model.actor(o)), None
+                else:
+                    dist, val = self.model(o)
                 a = dist.sample() if not deterministic else dist.probs.argmax(dim=-1)
                 logp = dist.log_prob(a)
             # Keep logp and val as floats to avoid tensor overhead in the dict if they are single values
-            actions[aid] = {"action": a.item(), "val": val.item(), "logp": logp.item()}
+            actions[aid] = {"action": a.item(), "val": 0.0 if val is None else val.item(), "logp": logp.item()}
         return actions
 
     def get_action_dist(self, obs: Dict[str, Any]) -> Dict[str, Any]:
@@ -193,16 +227,26 @@ class PPOAgent:
         
         return loss
 
-    def update(self, last_vals: Dict[str, float] | None = None) -> Dict[str, float]:
+    def _fill_in_values(self, buf: RolloutBuffer) -> None:
+        # The critic hasn't changed since these steps were played, so this is what act() would have said
+        with torch.no_grad():
+            for i in range(0, len(buf), 512):
+                part = slice(i, min(i + 512, len(buf)))
+                buf.data["val"][part] = self.model.critic(buf.data["obs"][part].to(self.device)).squeeze(-1).cpu()
+
+    def update(self, last_vals: Dict[str, float] | None = None, generator: torch.Generator | None = None) -> Dict[str, float]:
         """Perform a training update from accumulated buffers.
         
         last_vals: Map of agent_id to the value of the final observation in the rollout.
+        generator: Source of the random minibatch order, if not the global one.
         """
         all_data = []
         
         total_steps = 0
         for aid, buf in self.buffers.items():
             if len(buf) == 0: continue
+            if self.config.defer_values:
+                self._fill_in_values(buf)
             
             # Use last_vals for bootstrapping if provided, otherwise 0
             last_val = last_vals.get(aid, 0.0) if last_vals else 0.0
@@ -232,7 +276,7 @@ class PPOAgent:
         data = torch.cat(all_data, dim=0).to(self.device)
 
         # Dataset for minibatch updates using TensorDict
-        indices = torch.randperm(total_steps)
+        indices = torch.randperm(total_steps, generator=generator)
         
         avg_pi_loss = 0.0
         avg_v_loss = 0.0

@@ -1,67 +1,136 @@
-"""
-envs/crafter/wrapper.py — Crafter Multi-Agent Virtual Integration
-==================================================================
-CoffeeShop wrapper that supports multiple parallel Crafter instances
-to satisfy the SocialEnvWrapper API for multi-agent evaluation.
-"""
-
+"""Crafter for several agents: each one plays its own world, and they only share experience."""
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple
+import multiprocessing as mp
+from collections import deque
+from typing import Any, Dict, List, Tuple
 
 import gymnasium as gym
 import numpy as np
 import torch
 
 from envs import SocialEnvWrapper
+from models.common import ImageNet
 
 try:
     import crafter as _crafter_module   # type: ignore
+    from envs.crafter.fast_view import speed_up
     _CRAFTER_AVAILABLE = True
 except Exception:                       # pragma: no cover
     _CRAFTER_AVAILABLE = False
 
-# Fixed constants derived from Crafter's observation and action specs.
-_IMG_H      = 64
-_IMG_W      = 64
-_IMG_C      = 3
-_OBS_DIM    = _IMG_H * _IMG_W * _IMG_C   # 12 288
-_ACTION_DIM = 17                          # Discrete(17)
+IMAGE_SHAPE = (3, 64, 64)
+_OBS_DIM = 3 * 64 * 64
+_ACTION_DIM = 17
+
+
+class _Game:
+    """One agent's Crafter worlds. Answers ``(command, argument)`` messages, here or in its own process."""
+
+    def __init__(self, length: int, reward: bool, seed: int) -> None:
+        self._env = _crafter_module.Env(length=length, seed=seed, reward=reward)
+        speed_up(self._env)
+        self._obs: np.ndarray | None = None
+        self._actor: ImageNet | None = None
+
+    def handle(self, command: str, arg: Any):
+        return getattr(self, command)(arg)
+
+    def reset(self, seed: int | None):
+        if seed is not None:
+            # A world depends only on the seed and the number of episodes before it
+            self._env._seed, self._env._episode = seed, 0
+        self._obs = self._env.reset()
+        return self._obs
+
+    def step(self, action: int):
+        self._obs, reward, done, info = self._env.step(action)
+        unlocked = [name for name, count in info["achievements"].items() if count > 0] if done else []
+        return self._obs, float(reward), bool(done), info["discount"] == 0.0, unlocked
+
+    def play(self, arg: Tuple[Dict[str, np.ndarray], int, int]) -> List[tuple]:
+        """Play ``steps`` steps with an actor's weights, starting over whenever an episode ends.
+
+        Each entry is (action, log probability, what ``step`` returns, first image of the next episode or None).
+        """
+        weights, steps, seed = arg
+        weights = {name: torch.from_numpy(w) for name, w in weights.items()}
+        if self._actor is None:
+            hidden, actions = weights["net.1.weight"].shape[0], weights["net.3.weight"].shape[0]
+            self._actor = ImageNet(IMAGE_SHAPE, hidden, actions)
+        self._actor.load_state_dict(weights)
+        generator = torch.Generator().manual_seed(seed)
+        played = []
+        with torch.inference_mode():
+            for _ in range(steps):
+                logp = self._actor(_encode(self._obs)).log_softmax(-1)
+                action = int(torch.multinomial(logp.exp(), 1, generator=generator))
+                result = self.step(action)
+                played.append((action, float(logp[action]), result, self.reset(None) if result[2] else None))
+        return played
+
+
+def _encode(raw_obs: np.ndarray) -> torch.Tensor:
+    """Height x width x channel bytes to a flat channel-first tensor from 0 to 1."""
+    return (torch.as_tensor(raw_obs).permute(2, 0, 1).to(torch.float32) / 255.0).reshape(-1)
+
+
+def _serve(pipe, *args) -> None:  # pragma: no cover - runs in another process
+    torch.set_num_threads(1)
+    game = _Game(*args)
+    try:
+        while True:
+            message = pipe.recv()
+            if message is None:
+                break
+            pipe.send(game.handle(*message))
+    except (EOFError, KeyboardInterrupt):
+        pass
 
 
 class CrafterSocialWrapper(SocialEnvWrapper):
-    """
-    Adapts Crafter to a multi-agent API by running N independent environments.
+    """Runs one independent Crafter world per agent, each in its own process if ``parallel``.
+
+    Worlds repeat for the same ``seed``, but Crafter's creatures don't quite, so two runs
+    of one seed drift apart. When an agent's episode ends, its ``infos`` entry lists the ``achievements`` it unlocked.
     """
 
-    def __init__(
-            self,
-            num_agents:  int        = 1,
-            length:      int        = 10_000,
-            seed:        int | None = None,
-            render_mode: str | None = None,
-            reward:      bool       = True,
-            **kwargs,
-    ) -> None:
+    independent_episodes = True
+    image_shape = IMAGE_SHAPE
+
+    def __init__(self, num_agents: int = 1, length: int = 10_000, seed: int | None = None,
+                 render_mode: str | None = None, reward: bool = True, parallel: bool = True, **kwargs) -> None:
         if not _CRAFTER_AVAILABLE:
             raise ImportError("crafter is not installed. Run: pip install crafter>=1.8.0")
+        super().__init__([f"agent_{i}" for i in range(num_agents)])
+        if seed is None:
+            seed = int(np.random.randint(2 ** 20))
+        self._pipes, self._workers, self._games = {}, [], {}
+        self._played: Dict[str, deque] = {aid: deque() for aid in self.agent_ids}
+        self._first_obs: Dict[str, np.ndarray] = {}
+        for aid, game_seed in self._seeds(seed).items():
+            args = (length, reward, game_seed)
+            if not parallel:
+                self._games[aid] = _Game(*args)
+                continue
+            # "spawn" works everywhere, and is safe once the GPU is in use
+            context = mp.get_context("spawn")
+            self._pipes[aid], theirs = context.Pipe()
+            worker = context.Process(target=_serve, args=(theirs, *args), daemon=True)
+            worker.start()
+            theirs.close()  # so that a crashed game raises EOFError here instead of hanging
+            self._workers.append(worker)
 
-        self._num_agents = num_agents
-        self._agent_ids = [f"agent_{i}" for i in range(num_agents)]
-        self._length    = length
+    def _seeds(self, seed: int) -> Dict[str, int]:
+        """Far enough apart that runs with neighbouring seeds don't share any worlds."""
+        return {aid: 1000 * seed + i for i, aid in enumerate(self.agent_ids)}
 
-        # Initialize one environment per agent seat
-        self._envs = [
-            _crafter_module.Env(length=length, seed=(seed + i if seed is not None else None), reward=reward)
-            for i in range(num_agents)
-        ]
-
-        # Track achievements separately for each agent to detect new unlocks
-        self._prev_achievements: List[Dict[str, int]] = [{} for _ in range(num_agents)]
-
-    @property
-    def agent_ids(self) -> List[str]:
-        return self._agent_ids
+    def _ask(self, messages: Dict[str, Tuple[str, Any]]) -> Dict[str, Any]:
+        if self._games:
+            return {aid: self._games[aid].handle(*m) for aid, m in messages.items()}
+        for aid, message in messages.items():
+            self._pipes[aid].send(message)
+        return {aid: self._pipes[aid].recv() for aid in messages}
 
     @property
     def obs_space(self) -> gym.Space:
@@ -76,104 +145,76 @@ class CrafterSocialWrapper(SocialEnvWrapper):
         return _OBS_DIM
 
     @property
-    def action_dim(self) -> int:
-        return _ACTION_DIM
+    def achievements(self) -> List[str]:
+        """Everything there is to unlock."""
+        return list(_crafter_module.constants.achievements)
 
-    @property
-    def global_obs_dim(self) -> int:
-        # In this virtual MA setup, global obs isn't strictly defined across envs,
-        # so we return a flattened local obs for compatibility.
-        return _OBS_DIM
+    def play_ahead(self, actors: Dict[str, ImageNet], steps: int) -> None:
+        """Let each agent play its next ``steps`` steps on its own, choosing actions with its actor network.
 
-    def reset(
-            self,
-            seed:    Optional[int]  = None,
-            options: Optional[dict] = None,
-    ) -> Tuple[Dict[str, torch.Tensor], dict]:
-        obs_dict = {}
-        for i, env in enumerate(self._envs):
-            # Deterministic offset for multi-agent seeds
-            if seed is not None:
-                env.seed(seed + i)
+        ``planned_actions`` and ``step`` then hand out what happened, one step at a time.
+        Agents don't meet inside Crafter, so as long as no network changes in between, this
+        gives what choosing actions one step at a time would, without the waiting in between.
+        """
+        assert not any(self._played.values()), "the last steps played ahead haven't been used up"
+        played = self._ask({
+            aid: ("play", ({k: v.cpu().numpy() for k, v in actor.state_dict().items()}, steps, int(torch.randint(2 ** 62, ()))))
+            for aid, actor in actors.items()})
+        for aid, rows in played.items():
+            self._played[aid].extend(rows)
 
-            raw_obs = env.reset()
-            obs_dict[f"agent_{i}"] = self._encode(raw_obs)
-            self._prev_achievements[i] = {}
+    def planned_actions(self) -> Dict[str, Dict[str, Any]]:
+        """What each agent did in the next step played ahead, as ``PPOAgent.act`` would return it."""
+        return {aid: {"action": rows[0][0], "val": 0.0, "logp": rows[0][1]} for aid, rows in self._played.items() if rows}
 
-        return obs_dict, {}
+    def _results(self, actions: Dict[str, int]) -> Dict[str, tuple]:
+        if not any(self._played.values()):
+            return self._ask({aid: ("step", int(a)) for aid, a in actions.items()})
+        results = {}
+        for aid, action in actions.items():
+            planned, _, results[aid], first_obs = self._played[aid].popleft()
+            assert action == planned, "only the planned actions can be taken in steps played ahead"
+            if first_obs is not None:
+                self._first_obs[aid] = first_obs
+        return results
 
-    def step(
-            self,
-            actions: Dict[str, int],
-    ) -> Tuple[
-        Dict[str, torch.Tensor],
-        Dict[str, float],
-        Dict[str, bool],
-        Dict[str, bool],
-        dict,
-    ]:
-        obs_dict, rew_dict, term_dict, trunc_dict = {}, {}, {}, {}
+    def reset(self, seed: int | None = None):
+        for rows in self._played.values():
+            rows.clear()
+        self._first_obs.clear()
+        seeds = self._seeds(seed) if seed is not None else dict.fromkeys(self.agent_ids)
+        raw = self._ask({aid: ("reset", s) for aid, s in seeds.items()})
+        return {aid: _encode(obs) for aid, obs in raw.items()}, {}
 
-        # Aggregated info for the CoffeeShop mediator
-        all_sparse_rewards = {}
-        all_new_achievements = []
-        any_delivery = False
+    def reset_agent(self, aid: str) -> torch.Tensor:
+        """Start one agent's next episode, leaving the others where they are."""
+        if aid in self._first_obs:
+            return _encode(self._first_obs.pop(aid))
+        return _encode(self._ask({aid: ("reset", None)})[aid])
 
-        for i, env in enumerate(self._envs):
-            aid = f"agent_{i}"
-            action = int(actions[aid])
-
-            raw_obs, reward, done, info = env.step(action)
-
-            obs_dict[aid] = self._encode(raw_obs)
-            rew_dict[aid] = float(reward)
-
-            # Terminated vs truncated logic
-            discount = float(info.get("discount", 1.0))
-            term_dict[aid] = done and (discount == 0.0)
-            trunc_dict[aid] = done and (discount == 1.0)
-
-            # Achievement tracking
-            ach = info.get("achievements", {})
-            new_ach = [k for k, v in ach.items() if v > self._prev_achievements[i].get(k, 0)]
-            self._prev_achievements[i] = dict(ach)
-
-            # CoffeeShop specific signaling
-            sparse_val = max(0.0, float(reward))
-            all_sparse_rewards[aid] = sparse_val
-            if sparse_val > 0:
-                any_delivery = True
-            all_new_achievements.extend(new_ach)
-
-        step_infos = {
-            "sparse_rewards": all_sparse_rewards,
-            "has_delivery": any_delivery,
-            "new_achievements": all_new_achievements,
-            "individual_infos": [env.metadata for env in self._envs] # Pass through raw metadata
-        }
-
-        return obs_dict, rew_dict, term_dict, trunc_dict, step_infos
+    def step(self, actions: Dict[str, int]):
+        """Step the agents named in ``actions``. The caller resets finished ones."""
+        obs, rew, term, trunc, infos = {}, {}, {}, {}, {}
+        for aid, (raw, reward, done, died, unlocked) in self._results(actions).items():
+            obs[aid], rew[aid] = _encode(raw), reward
+            term[aid], trunc[aid] = done and died, done and not died
+            infos[aid] = {"achievements": unlocked} if done else {}
+        return obs, rew, term, trunc, infos
 
     def get_global_obs(self, obs_dict: Dict[str, torch.Tensor]) -> torch.Tensor:
-        # For simplicity in virtual MA, we just use agent_0's view as global
+        # The worlds are separate, so there is no wider view than one agent's own
         return obs_dict["agent_0"]
 
-    def render(self) -> None:
-        # To see them both, you'd need to tile the numpy arrays from env.render()
-        # For now, we'll keep it as a noop to avoid blocking the eval script.
-        pass
-
     def close(self) -> None:
-        for env in self._envs:
-            env.close()
+        for pipe in self._pipes.values():
+            try:
+                pipe.send(None)
+            except (BrokenPipeError, OSError):
+                pass
+        for worker in self._workers:
+            worker.join(timeout=5)
+        self._pipes, self._workers, self._games = {}, [], {}
 
-    def _encode(self, raw_obs: np.ndarray) -> torch.Tensor:
-        from einops import rearrange
-        # Normalization and HWC -> CHW transposition via einops
-        arr = torch.as_tensor(raw_obs, dtype=torch.float32) / 255.0
-        # Explicitly move to CHW then flatten
-        chw = rearrange(arr, 'h w c -> c h w')
-        return chw.reshape(-1)
 
 # Alias for import compatibility
 CrafterWrapper = CrafterSocialWrapper
