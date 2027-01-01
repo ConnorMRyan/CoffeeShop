@@ -9,7 +9,7 @@ import hydra
 import numpy as np
 import torch
 import torch.distributed as dist
-from omegaconf import DictConfig, OmegaConf
+from omegaconf import DictConfig
 
 # Find the repo's own packages when run as a file, without installing the project
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -114,10 +114,18 @@ def make_agent(name: str, obs_space=None, act_space=None, distributed: bool = Fa
         # None gradients and crashes. Instead we sync parameters manually after
         # each PPO update via dist.all_reduce (see train loop).
         return PPOAgent(obs_space, act_space, config=config, obs_dim=obs_dim)
-    if name == "sac":
-        from agents.sac import SACAgent
-        return SACAgent(obs_space, act_space)
     raise ValueError(f"Unknown agent name: {name}")
+
+
+def meeting_after(step: int, resume_step: int, start: int, end: int, warmup: int) -> int:
+    """The step count of the first meeting after ``step``.
+
+    The gap between meetings grows from ``start`` to ``end`` over ``warmup`` steps, counted
+    from where this process started. Without a warmup it stays at ``start``.
+    """
+    if warmup <= 0:
+        return (step // start + 1) * start
+    return step + int(start + min(1.0, (step - resume_step) / warmup) * (end - start))
 
 
 @hydra.main(version_base=None, config_path="../conf", config_name="config")
@@ -250,10 +258,9 @@ def main(cfg: DictConfig) -> None:
     mtg_warmup  = cfg.run.get("meeting_interval_warmup", 0)
 
     # ── Buffers ──────────────────────────────────────────────────────────────
-    # local_buffer capacity must be at least meeting_interval so that every
-    # transition collected between meetings is visible to the mediator.
-    # With capacity < meeting_interval the deque silently drops older entries.
-    local_buffer  = ExperienceBuffer(capacity=mtg_end)
+    # local_buffer must hold the longest gap between meetings, or the deque
+    # silently drops older entries and the mediator never sees them.
+    local_buffer  = ExperienceBuffer(capacity=max(mtg_start, mtg_end))
     shared_buffer = SharedExperienceBuffer(capacity=5000, gamma_time=0.999)
 
     # A resumed run carries on in new worlds instead of replaying its first ones
@@ -264,12 +271,8 @@ def main(cfg: DictConfig) -> None:
 
     obs, infos = mediator.reset(seed=env_seed + resume_step if resume_step else None)
 
-    def is_meeting(t: int) -> bool:
-        # ── Dynamic meeting interval computation ─────────────────────────────
-        if mtg_warmup > 0:
-            alpha = min(1.0, (t - resume_step) / mtg_warmup)
-            return (t + 1) % int(mtg_start + alpha * (mtg_end - mtg_start)) == 0
-        return (t + 1) % mtg_start == 0
+    # The step count at which the next meeting happens
+    next_meeting = meeting_after(resume_step, resume_step, mtg_start, mtg_end, mtg_warmup)
 
     # Agents with worlds of their own can play on by themselves until a network next changes
     ahead = hasattr(env, "play_ahead") and all(isinstance(agent.model.actor, ImageNet) for agent in agents.values())
@@ -277,10 +280,8 @@ def main(cfg: DictConfig) -> None:
 
     for t in range(resume_step, cfg.run.steps):
         if ahead and t == played_until:
-            while True:
-                played_until += 1
-                if played_until == cfg.run.steps or played_until % cfg.run.horizon == 0 or is_meeting(played_until - 1):
-                    break
+            next_update = (t // cfg.run.horizon + 1) * cfg.run.horizon
+            played_until = min(cfg.run.steps, next_update, next_meeting)
             env.play_ahead({aid: agent.model.actor for aid, agent in agents.items()}, played_until - t)
 
         # 1. Actors act
@@ -311,7 +312,8 @@ def main(cfg: DictConfig) -> None:
                 agents[aid].store_transition(
                     aid=aid, obs=obs[aid], act=act_info_dict[aid]["action"],
                     reward=rewards[aid], val=act_info_dict[aid]["val"],
-                    logp=act_info_dict[aid]["logp"], terminal=done[aid]
+                    logp=act_info_dict[aid]["logp"], terminal=done[aid],
+                    cut_obs=next_obs[aid] if truncated[aid] and not terminated[aid] else None,
                 )
 
         # 4. Trigger PPO Update
@@ -328,7 +330,8 @@ def main(cfg: DictConfig) -> None:
                         dist.all_reduce(param.data, op=dist.ReduceOp.AVG)
 
         # 5. The Meeting (Asynchronous Social Sharing)
-        if is_meeting(t):
+        if t + 1 == next_meeting:
+            next_meeting = meeting_after(t + 1, resume_step, mtg_start, mtg_end, mtg_warmup)
             torch.set_num_threads(all_threads)
             batch_to_share = local_buffer.export()
             local_buffer.clear()

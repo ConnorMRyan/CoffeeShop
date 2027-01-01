@@ -4,9 +4,9 @@ This module intentionally provides a very small surface so coffeeshop/train.py
 can run in environments without optional logging libraries.
 """
 from __future__ import annotations
-from .metrics import Metrics
+from .metrics import Metrics  # noqa: F401
 import os
-from typing import Dict, List, Optional
+from typing import Dict, Optional
 
 
 # ----------------------------------------------------------------------------

@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -81,6 +82,20 @@ def test_copying_only_from_yourself(tmp_path):
     assert all(owners in ("[]", f"['{source}']") for source, owners in copied)
 
 
+def test_only_episodes_cut_by_a_time_limit_count_what_came_next(tmp_path):
+    (tmp_path / "sitecustomize.py").write_text(
+        "from agents.ppo import RolloutBuffer as B\n"
+        "store = B.store\n"
+        "def spy(self, obs, act, reward, val, logp, terminal, cut_obs=None):\n"
+        "    print('STORED', bool(terminal), cut_obs is not None, flush=True)\n"
+        "    store(self, obs, act, reward, val, logp, terminal, cut_obs)\n"
+        "B.store = spy\n")
+    for extra, expected in (((), {"False False", "True False"}),  # wrong steps really end the episode
+                            (("+env.on_mistake=back", "+env.max_steps=10"), {"False False", "True True"})):
+        printed = _train(tmp_path, 64, every=32, extra=extra, path=[tmp_path])
+        assert {line.split(" ", 1)[1] for line in printed.splitlines() if line.startswith("STORED")} == expected
+
+
 def test_training_and_resuming_with_earned_trust(tmp_path):
     _train(tmp_path, 256, extra=["mediator.earned_trust=true"])
     assert "Resumed at step 256" in _train(tmp_path, 400, extra=["mediator.earned_trust=true"])
@@ -92,6 +107,51 @@ def test_training_and_resuming_with_picking_advice(tmp_path):
     saved = torch.load(tmp_path / "checkpoints" / "default_run" / "checkpoint_256.pt", weights_only=False)
     assert saved["picker"]["deadly"]  # wrong steps end episodes in the needle maze
     assert "Resumed at step 256" in _train(tmp_path, 400, extra=extra)
+
+
+def _evaluate(cwd, *args):
+    return subprocess.run([sys.executable, str(ROOT / "scripts" / "evaluate.py"), "agent.hidden=32", f"hydra.run.dir={cwd}/eval", *args],
+                          cwd=cwd, capture_output=True, text=True, timeout=120)
+
+
+def test_evaluate_plays_the_saved_agents(tmp_path):
+    _train(tmp_path, 256)
+    saved = tmp_path / "checkpoints" / "default_run" / "checkpoint_256.pt"
+    # Give two agents networks that always know, or never know, the way: the scores must tell them apart
+    from envs.needle.wrapper import PATH, PATH_ACTIONS, cell_obs
+    ckpt = torch.load(saved, weights_only=False)
+    for aid, shift in (("agent_0", 0), ("agent_1", 2)):
+        model = {k: torch.zeros_like(v) for k, v in ckpt["agents"][aid]["model"].items()}
+        for i, (cell, action) in enumerate(zip(PATH, PATH_ACTIONS)):  # one hidden unit per cell of the path
+            model["actor.0.weight"][i] = 5 * torch.as_tensor(cell_obs(cell))
+            model["actor.2.weight"][i, i] = 5
+            model["actor.4.weight"][(action + shift) % 4, i] = 50
+        ckpt["agents"][aid]["model"] = model
+    torch.save(ckpt, saved)
+    before = {p: p.read_bytes() for p in saved.parent.iterdir()}
+
+    done = _evaluate(tmp_path, "env=needle", "eval.episodes=3")
+    assert done.returncode == 0, done.stderr[-2000:]
+    rows = [json.loads(line) for line in (tmp_path / "eval" / "evaluation.jsonl").read_text().splitlines()]
+    assert sorted(r["agent"] for r in rows) == [f"agent_{i}" for i in range(4) for _ in range(3)]
+    assert {(r["return"], r["length"]) for r in rows if r["agent"] == "agent_0"} == {(1.0, 15)}
+    assert {(r["return"], r["length"]) for r in rows if r["agent"] == "agent_1"} == {(0.0, 1)}
+    assert "agent_0: mean return 1.000 over 3 episodes" in done.stdout
+    assert before == {p: p.read_bytes() for p in saved.parent.iterdir()}  # the run is left as it was
+
+
+def test_evaluate_in_a_shared_world(tmp_path):
+    pytest.importorskip("overcooked_ai_py")
+    _train(tmp_path, 256, "overcooked")
+    done = _evaluate(tmp_path, "env=overcooked", "eval.episodes=2")
+    assert done.returncode == 0, done.stderr[-2000:]
+    rows = [json.loads(line) for line in (tmp_path / "eval" / "evaluation.jsonl").read_text().splitlines()]
+    assert [(r["agent"], r["length"]) for r in rows] == [("agent_0", 400), ("agent_1", 400)] * 2
+
+
+def test_evaluate_says_when_there_is_nothing_to_load(tmp_path):
+    done = _evaluate(tmp_path, "env=needle")
+    assert done.returncode != 0 and "No checkpoint in" in done.stderr
 
 
 # Runs a script as a file would run, hiding the project if it happens to be installed (as it is in CI)
@@ -112,3 +172,13 @@ def test_scripts_start_without_installing_the_project(tmp_path, script):
     done = subprocess.run([sys.executable, "-c", RUN_UNINSTALLED, str(ROOT), str(ROOT / "scripts" / script), "--help"],
                           cwd=tmp_path, env=env, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr[-2000:]
+
+
+@pytest.mark.parametrize("command", ["coffeeshop-train", "coffeeshop-evaluate"])
+def test_installed_commands_find_their_code_and_settings(tmp_path, command):
+    target = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["scripts"][command]
+    module, function = target.split(":")
+    done = subprocess.run([sys.executable, "-c", f"from {module} import {function}; {function}()", "--cfg", "job", "env=needle"],
+                          cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert "name: needle" in done.stdout

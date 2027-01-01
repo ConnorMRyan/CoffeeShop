@@ -3,7 +3,6 @@ defaults:
   - agent: ppo
   - env: nethack
   - mediator: default
-  - trainer: default
 
 run_id: default_run
 dist: false
@@ -38,3 +37,10 @@ run:
   metrics_flush_interval: 10000   # flush metrics to disk every N steps
 
   seed: 42
+
+# Only used by scripts/evaluate.py
+eval:
+  episodes: 10          # per agent
+  checkpoint: null      # filename inside checkpoints/<run_id>/, or null for the latest
+  deterministic: false  # true always takes the likeliest action; false samples, as in training
+  seed: 1000000         # worlds other than the ones it trained in
