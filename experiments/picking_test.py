@@ -71,8 +71,10 @@ class Crowd:
 
 
 def run(variant: str, arm: str, seed: int, steps: int, size: int, n_agents: int, omega: float,
-        meeting: int = 256, clone_steps: int = 8, learn: OpennessConfig | None = None) -> dict:
-    """With ``learn``, each agent adjusts its own openness and ``omega`` is ignored."""
+        meeting: int = 256, clone_steps: int = 8, learn: OpennessConfig | None = None,
+        timetable: list | None = None) -> dict:
+    """With ``learn``, each agent adjusts its own openness. ``timetable`` sets everyone's, meeting by
+    meeting. Either replaces ``omega``."""
     torch.set_num_threads(1)
     Distribution.set_default_validate_args(False)  # input checks only; saves time
     torch.manual_seed(seed)
@@ -113,6 +115,8 @@ def run(variant: str, arm: str, seed: int, steps: int, size: int, n_agents: int,
             if learned:
                 done = ag.buffers[a].data[:len(ag.buffers[a])]
                 actors[a].omega = learned[a].update(done["val"].numpy(), done["rew"].tolist(), critic_loss)
+            if timetable:
+                actors[a].omega = timetable[t // meeting - 1]
             with torch.no_grad():
                 last = ag.model(torch.as_tensor(with_label(obs[a], None)))[1].item()
             ag.update(last_vals={a: last})
