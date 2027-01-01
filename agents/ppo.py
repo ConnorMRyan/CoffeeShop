@@ -9,6 +9,8 @@ import torch.nn as nn
 from torch.distributions import Categorical
 from tensordict import TensorDict, MemoryMappedTensor
 
+from models.common import ImageNet
+
 @dataclass
 class PPOConfig:
     lr: float = 3e-4
@@ -21,10 +23,16 @@ class PPOConfig:
     minibatch_size: int = 64
     hidden_size: int = 64
     bc_lr: float = 4e-3  # imitation step size at openness 1.0; see results/openness.md
+    image_shape: Tuple[int, int, int] | None = None  # (channels, height, width): read observations as images
 
 class ActorCritic(nn.Module):
-    def __init__(self, obs_dim: int, act_dim: int, hidden_size: int):
+    def __init__(self, obs_dim: int, act_dim: int, hidden_size: int,
+                 image_shape: Tuple[int, int, int] | None = None):
         super().__init__()
+        if image_shape is not None:
+            self.actor = ImageNet(image_shape, hidden_size, act_dim)
+            self.critic = ImageNet(image_shape, hidden_size, 1)
+            return
         self.actor = nn.Sequential(
             nn.Linear(obs_dim, hidden_size),
             nn.Tanh(),
@@ -139,7 +147,7 @@ class PPOAgent:
         act_dim = self.act_space.n
 
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.model = ActorCritic(obs_dim, act_dim, self.config.hidden_size).to(self.device)
+        self.model = ActorCritic(obs_dim, act_dim, self.config.hidden_size, self.config.image_shape).to(self.device)
         self.optimizer = torch.optim.Adam(self.model.parameters(), lr=self.config.lr)
         # Imitation has its own optimizer, so the two don't disturb each other's
         # running averages. SocialActor.imitate sets its step size from openness.

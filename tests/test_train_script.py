@@ -1,4 +1,5 @@
 """Runs scripts/train.py for real, on every world whose package is installed."""
+import json
 import os
 import subprocess
 import sys
@@ -40,6 +41,21 @@ def test_each_agent_trains_its_own_network_and_resumes(tmp_path):
 def test_training_starts_with_the_committed_settings(tmp_path, world, package):
     pytest.importorskip(package)
     assert "Training complete" in _train(tmp_path, 32, world, every=16)
+
+
+def test_crafter_records_finished_episodes_and_resumes(tmp_path):
+    pytest.importorskip("crafter")
+    extra = ["env.length=20", "env.num_agents=2"]
+    _train(tmp_path, 256, "crafter", extra=extra)
+    run = tmp_path / "checkpoints" / "default_run"
+    rows = [json.loads(line) for line in (run / "episodes.jsonl").read_text().splitlines()]
+    assert len(rows) >= 2 * (256 // 20)
+    assert all(row["length"] <= 20 and isinstance(row["achievements"], list) for row in rows)
+    saved = torch.load(run / "checkpoint_256.pt", weights_only=False)
+    assert saved["agents"]["agent_0"]["model"]["actor.net.0.net.1.weight"].shape[1] == 3  # it sees images
+    assert "crafter_score" in _train(tmp_path, 300, "crafter", extra=extra)
+    steps = [json.loads(line)["step"] for line in (run / "episodes.jsonl").read_text().splitlines()]
+    assert steps == sorted(steps) and max(steps) > 256
 
 
 def test_copying_rate_is_set_by_openness_times_bc_lr(tmp_path):

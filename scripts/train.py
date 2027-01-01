@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from utils import get_logger, Metrics  # noqa: E402
 from utils.checkpointing import Checkpointer  # noqa: E402
+from utils.episodes import EpisodeLog  # noqa: E402
 from core_marl import CoffeeShopMediator, SocialActor, SocialActorConfig, ExperienceBuffer, SharedExperienceBuffer  # noqa: E402
 from core_marl.mediator import MediatorConfig  # noqa: E402
 from core_marl.trust import EarnedTrust  # noqa: E402
@@ -75,7 +76,17 @@ def make_env(name: str, params: Dict[str, Any], seed: Optional[int] = None) -> S
     return env
 
 
-def make_agent(name: str, obs_space=None, act_space=None, distributed: bool = False, obs_dim: int | None = None, agent_cfg=None):
+def image_shape(encoder: str, env: SocialEnvWrapper):
+    """The image size to build a network for, or None for a plain one."""
+    if encoder not in ("auto", "mlp", "cnn"):
+        raise ValueError(f"encoder must be auto, mlp or cnn, got {encoder!r}")
+    if encoder == "cnn" and env.image_shape is None:
+        raise ValueError("encoder=cnn needs a world that is seen as images")
+    return None if encoder == "mlp" else env.image_shape
+
+
+def make_agent(name: str, obs_space=None, act_space=None, distributed: bool = False, obs_dim: int | None = None, agent_cfg=None,
+               image_shape=None):
     name = name.lower()
     if name == "ppo":
         from agents.ppo import PPOAgent, PPOConfig
@@ -92,6 +103,7 @@ def make_agent(name: str, obs_space=None, act_space=None, distributed: bool = Fa
                 minibatch_size=agent_cfg.mini_batch_size,
                 hidden_size=agent_cfg.hidden,
                 bc_lr=agent_cfg.get("bc_lr", PPOConfig.bc_lr),
+                image_shape=image_shape,
             )
         # Do NOT wrap in DDP. DDP registers hooks directly on parameter tensors,
         # so any backward (including BC on model.module) fires the allreduce hooks.
@@ -145,6 +157,7 @@ def main(cfg: DictConfig) -> None:
         shared_reward=cfg.env.get("shared_reward", True),
         baseline_filter=cfg.mediator.get("baseline_filter", True),
         gossip_dampener=cfg.mediator.get("gossip_dampener", False),
+        image_shape=image_shape(cfg.mediator.get("encoder", "auto"), env),
     )
     mediator = CoffeeShopMediator(env, config=mediator_cfg)
     trust = EarnedTrust() if cfg.mediator.get("earned_trust", False) else None
@@ -159,6 +172,7 @@ def main(cfg: DictConfig) -> None:
             distributed=(world_size > 1),
             obs_dim=getattr(env, "obs_dim", None),
             agent_cfg=cfg.get("agent", None),
+            image_shape=image_shape(cfg.agent.get("encoder", "auto"), env),
         )
         for aid in mediator.agent_ids
     }
@@ -210,6 +224,14 @@ def main(cfg: DictConfig) -> None:
         resume_step = int(ckpt["step"])
         log.info({"msg": f"Resumed at step {resume_step}"})
 
+    # One line per finished episode, next to the checkpoints so that a resumed run carries on with it
+    episodes = None
+    if is_main_process:
+        episodes_path = os.path.join(ckpt_dir, "episodes.jsonl")
+        if resume_step and not os.path.exists(episodes_path):
+            checkpointer._gcs_download("episodes.jsonl", episodes_path)
+        episodes = EpisodeLog(episodes_path, resume_step, getattr(env, "achievements", ()))
+
     # ── Dynamic meeting interval ─────────────────────────────────────────────
     # Linearly warm the interval from meeting_interval → meeting_interval_end
     # over meeting_interval_warmup steps. This lets the shared buffer fill
@@ -225,7 +247,13 @@ def main(cfg: DictConfig) -> None:
     local_buffer  = ExperienceBuffer(capacity=mtg_end)
     shared_buffer = SharedExperienceBuffer(capacity=5000, gamma_time=0.999)
 
-    obs, infos = mediator.reset()
+    # A resumed run carries on in new worlds instead of replaying its first ones
+    # Choosing one action at a time is fastest on one CPU thread, above all while the
+    # environments run in other processes. Training on batches uses them all.
+    all_threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+
+    obs, infos = mediator.reset(seed=env_seed + resume_step if resume_step else None)
 
     for t in range(resume_step, cfg.run.steps):
         # ── Dynamic meeting interval computation ─────────────────────────────
@@ -247,26 +275,29 @@ def main(cfg: DictConfig) -> None:
 
         # 2. Env step
         next_obs, rewards, terminated, truncated, infos = mediator.step(env_actions)
-        if any(terminated.values()) or any(truncated.values()):
+        if not env.independent_episodes and (any(terminated.values()) or any(truncated.values())):
             # Everyone is reset below, so this is the last step of every agent's episode
             truncated = {aid: truncated[aid] or not terminated[aid] for aid in truncated}
 
         # 3. Store local transitions for PPO AND for social sharing
+        done = {aid: terminated[aid] or truncated[aid] for aid in mediator.agent_ids}
+        if episodes:
+            episodes.add(t + 1, mediator.raw_rewards, done, infos)
         local_buffer.add(obs, env_actions, rewards, terminated, truncated, next_obs, infos)
 
         for aid in mediator.agent_ids:
-            done = terminated[aid] or truncated[aid]
             if aid in act_info_dict:
                 agents[aid].store_transition(
                     aid=aid, obs=obs[aid], act=act_info_dict[aid]["action"],
                     reward=rewards[aid], val=act_info_dict[aid]["val"],
-                    logp=act_info_dict[aid]["logp"], terminal=done
+                    logp=act_info_dict[aid]["logp"], terminal=done[aid]
                 )
 
         # 4. Trigger PPO Update
         if (t + 1) % cfg.run.horizon == 0:
+            torch.set_num_threads(all_threads)
             for aid, agent in agents.items():
-                o = torch.as_tensor(obs[aid], dtype=torch.float32, device=agent.device)
+                o = torch.as_tensor(next_obs[aid], dtype=torch.float32, device=agent.device)
                 with torch.no_grad():
                     _, val = agent.model(o)
                 metrics.update(agent.update(last_vals={aid: val.item()}))
@@ -280,6 +311,7 @@ def main(cfg: DictConfig) -> None:
 
         # 5. The Meeting (Asynchronous Social Sharing)
         if (t + 1) % current_meeting_interval == 0:
+            torch.set_num_threads(all_threads)
             batch_to_share = local_buffer.export()
             local_buffer.clear()
 
@@ -296,7 +328,8 @@ def main(cfg: DictConfig) -> None:
             if trust:
                 metrics.update({f"{aid}_trust": value for aid, value in trust.trust.items()})
 
-            for _ in range(cfg.run.get("imitation_steps", 8)):
+            # Openness 0 turns sharing off, so there is nothing to do
+            for _ in range(cfg.run.get("imitation_steps", 8) if cfg.run.get("openness", 0.2) > 0 else 0):
                 for aid, actor in actors.items():
                     if trust and teachers[aid] is None:
                         continue
@@ -314,11 +347,13 @@ def main(cfg: DictConfig) -> None:
                     )
                     metrics.update({f"{aid}_bc_loss": loss, f"{aid}_omega": actor.get_omega()})
 
+        torch.set_num_threads(1)
+
         # ── Logging ──────────────────────────────────────────────────────────
         metrics.update({"reward": sum(rewards.values())})
 
         if (t + 1) % 100 == 0:
-            log.info({"step": t + 1, **metrics.mean()})
+            log.info({"step": t + 1, **metrics.mean(), **(episodes.summary() if episodes else {})})
 
         # Flush metrics to disk periodically so a crash doesn't wipe the history
         # and so in-memory accumulation stays bounded over 1B steps.
@@ -348,9 +383,12 @@ def main(cfg: DictConfig) -> None:
                 },
                 filename=f"checkpoint_{t + 1}.pt",
             )
+            checkpointer._gcs_upload(episodes_path, "episodes.jsonl")
 
         obs = next_obs
-        if any(terminated.values()) or any(truncated.values()):
+        if env.independent_episodes:
+            obs = {aid: env.reset_agent(aid) if done[aid] else o for aid, o in obs.items()}
+        elif any(done.values()):
             obs, infos = mediator.reset()
 
     # Final flush of any remaining metrics

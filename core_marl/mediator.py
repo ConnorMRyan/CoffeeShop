@@ -11,6 +11,7 @@ import torch.nn as nn
 
 from envs import SocialEnvWrapper
 from core_marl.experience_buffer import ExperienceBatch
+from models.common import ImageNet
 
 
 @dataclass
@@ -27,11 +28,15 @@ class MediatorConfig:
     window: int = 100              # episodes per agent in the rolling averages
     gossip_threshold: float = 0.7  # "badly" means below this share of the best average so far
     gossip_floor: float = 0.1      # the dampener never goes below this
+    image_shape: Tuple[int, int, int] | None = None  # (channels, height, width): read observations as images
 
 
 class CentralCriticNetwork(nn.Module):
-    def __init__(self, obs_dim: int, hidden_size: int):
+    def __init__(self, obs_dim: int, hidden_size: int, image_shape: Tuple[int, int, int] | None = None):
         super().__init__()
+        if image_shape is not None:
+            self.net = ImageNet(image_shape, hidden_size, 1)
+            return
         self.net = nn.Sequential(
             nn.Linear(obs_dim, hidden_size),
             nn.Tanh(),
@@ -66,7 +71,7 @@ class CoffeeShopMediator:
         else:
             obs_dim = 96 # default overcooked
 
-        self.critic = CentralCriticNetwork(obs_dim, self.config.hidden_size).to(self.device)
+        self.critic = CentralCriticNetwork(obs_dim, self.config.hidden_size, self.config.image_shape).to(self.device)
         self.optimizer = torch.optim.Adam(self.critic.parameters(), lr=self.config.learning_rate)
 
         # Episode rewards, kept up to date by rate_experience
@@ -161,27 +166,28 @@ class CoffeeShopMediator:
         if len(all_obs) == 0:
             return torch.tensor([], device=self.device), 0.0
 
-        obs_t = torch.as_tensor(np.stack(all_obs), dtype=torch.float32, device=self.device)
-        next_obs_t = torch.as_tensor(np.stack(all_next_obs), dtype=torch.float32, device=self.device)
         rew_t = torch.as_tensor(all_rewards, dtype=torch.float32, device=self.device).unsqueeze(-1)
         done_t = torch.as_tensor(all_dones, dtype=torch.float32, device=self.device).unsqueeze(-1)
 
-        with torch.no_grad():
-            next_v = self.critic(next_obs_t)
-            target = rew_t + self.config.gamma * next_v * (1 - done_t)
-
-        current_v = self.critic(obs_t)
-
-        td_errors = torch.abs(target - current_v).detach()
-        loss = nn.functional.mse_loss(current_v, target)
-
+        # One update on the whole batch, added up in parts so that images fit in memory
         self.optimizer.zero_grad()
-        loss.backward()
+        td_errors, loss, n = [], 0.0, len(all_obs)
+        for i in range(0, n, 2048):
+            part = slice(i, i + 2048)
+            obs_t, next_obs_t = (
+                torch.as_tensor(np.stack(x[part]), dtype=torch.float32, device=self.device) for x in (all_obs, all_next_obs))
+            with torch.no_grad():
+                target = rew_t[part] + self.config.gamma * self.critic(next_obs_t) * (1 - done_t[part])
+            current_v = self.critic(obs_t)
+            td_errors.append(torch.abs(target - current_v).detach())
+            part_loss = nn.functional.mse_loss(current_v, target, reduction="sum") / n
+            part_loss.backward()
+            loss += part_loss.item()
         # Add gradient clipping to prevent explosion in diverse multi-agent scenarios
         torch.nn.utils.clip_grad_norm_(self.critic.parameters(), 1.0)
         self.optimizer.step()
 
-        return td_errors.squeeze(-1), loss.item()
+        return torch.cat(td_errors).squeeze(-1), loss
 
     def rate_experience(self, batch: ExperienceBatch) -> Tuple[ExperienceBatch, List[float], List[float], float]:
         """Split a batch into single-agent steps and rate how much each is worth copying.

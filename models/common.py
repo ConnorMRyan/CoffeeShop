@@ -36,3 +36,16 @@ class NatureCNN(nn.Module):
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return self.net(x)
+
+
+class ImageNet(nn.Module):
+    """``NatureCNN`` and one hidden layer, for flattened images with any leading dimensions."""
+    def __init__(self, image_shape: Tuple[int, int, int], hidden_size: int, out_dim: int):
+        super().__init__()
+        self.image_shape = tuple(image_shape)
+        cnn = NatureCNN(*self.image_shape)
+        self.net = nn.Sequential(cnn, nn.Linear(cnn.output_dim, hidden_size), nn.ReLU(), nn.Linear(hidden_size, out_dim))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        lead = x.shape[:-1]
+        return self.net(x.reshape(-1, *self.image_shape)).reshape(*lead, -1)

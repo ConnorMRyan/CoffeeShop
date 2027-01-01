@@ -65,8 +65,10 @@ To train in a larger environment, install its extra first:
 
 ```bash
 uv sync --extra crafter
-uv run python scripts/train.py env=crafter run.steps=5000000
+uv run python scripts/train.py env=crafter run_id=my_run run.steps=1000000
 ```
+
+Each of the four agents plays its own Crafter world in its own process. On a 4-core cloud machine without a GPU, 10,000 steps per agent took 6.5 minutes and up to 5 GB of memory, so a million steps would take about 11 hours. Every finished episode is added to `checkpoints/my_run/episodes.jsonl` with its reward, length and achievements, and the log shows Crafter's standard score over the last 100. To train the same agents without sharing, for comparison, add `run.openness=0`.
 
 ## What's in it
 

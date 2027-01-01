@@ -59,6 +59,8 @@ def random_path(length: int, size: int, seed: int) -> Tuple[int, ...]:
 
 
 class NeedleWrapper(SocialEnvWrapper):
+    independent_episodes = True
+
     def __init__(self, n_agents: int = 4, render_mode: str | None = None,
                  path_actions: Sequence[int] = PATH_ACTIONS, size: int = SIZE,
                  on_mistake: str = "end", max_steps: int = 120) -> None:
