@@ -39,6 +39,7 @@ from core_marl import CoffeeShopMediator, SharedExperienceBuffer, SocialActor, S
 from core_marl.advice import AdvicePicker  # noqa: E402
 from core_marl.experience_buffer import ExperienceBatch  # noqa: E402
 from core_marl.mediator import MediatorConfig  # noqa: E402
+from core_marl.openness import LearnedOpenness, OpennessConfig  # noqa: E402
 from core_marl.trust import EarnedTrust  # noqa: E402
 from envs.two_routes.wrapper import VARIANTS, TwoRoutesWrapper  # noqa: E402
 from experiments.two_routes import SteeringPPO, _Box, _Discrete, evaluate, with_label  # noqa: E402
@@ -70,7 +71,8 @@ class Crowd:
 
 
 def run(variant: str, arm: str, seed: int, steps: int, size: int, n_agents: int, omega: float,
-        meeting: int = 256, clone_steps: int = 8) -> dict:
+        meeting: int = 256, clone_steps: int = 8, learn: OpennessConfig | None = None) -> dict:
+    """With ``learn``, each agent adjusts its own openness and ``omega`` is ignored."""
     torch.set_num_threads(1)
     Distribution.set_default_validate_args(False)  # input checks only; saves time
     torch.manual_seed(seed)
@@ -80,6 +82,7 @@ def run(variant: str, arm: str, seed: int, steps: int, size: int, n_agents: int,
     agents = {a: SteeringPPO(space, cfg) if variant == "steer" else PPOAgent(space, _Discrete(4), cfg)
               for a in env.agent_ids}
     actors = {a: SocialActor(ag, SocialActorConfig(id=a, omega_init=omega)) for a, ag in agents.items()}
+    learned, critic_loss, omegas = {a: LearnedOpenness(learn) for a in agents} if learn else {}, 0.0, []
     mediator = CoffeeShopMediator(env, MediatorConfig(shared_reward=False))
     shared = SharedExperienceBuffer(capacity=5000)
     trust = EarnedTrust() if "trust" in arm else None
@@ -107,15 +110,20 @@ def run(variant: str, arm: str, seed: int, steps: int, size: int, n_agents: int,
             continue
 
         for a, ag in agents.items():
+            if learned:
+                done = ag.buffers[a].data[:len(ag.buffers[a])]
+                actors[a].omega = learned[a].update(done["val"].numpy(), done["rew"].tolist(), critic_loss)
             with torch.no_grad():
                 last = ag.model(torch.as_tensor(with_label(obs[a], None)))[1].item()
             ag.update(last_vals={a: last})
         curve.append(float(np.mean(ended)) if ended else 0.0)
+        if learned:
+            omegas.append([x.omega for x in actors.values()])
         ended = []
         if arm == "none":
             recent, crowd = ExperienceBatch(), Crowd(agents)
             continue
-        rows, ratings, outcomes, _ = mediator.rate_experience(recent)
+        rows, ratings, outcomes, critic_loss = mediator.rate_experience(recent)
         shared.add(ratings, t, rows, outcomes)
         if picker:
             picker.watch(recent)
@@ -140,7 +148,8 @@ def run(variant: str, arm: str, seed: int, steps: int, size: int, n_agents: int,
     return {"variant": variant, "arm": arm, "seed": seed, "omega": omega, "size": size, "steps": steps,
             "success": float(np.mean([e["success"] for e in each])),
             "success_each": [e["success"] for e in each],
-            "crashed": float(np.mean([e["crashed"] for e in each])), "curve": curve}
+            "crashed": float(np.mean([e["crashed"] for e in each])), "curve": curve,
+            **({"omegas": omegas} if learned else {})}
 
 
 def _job(kwargs: dict) -> dict:

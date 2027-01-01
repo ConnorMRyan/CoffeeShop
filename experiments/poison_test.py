@@ -45,6 +45,7 @@ from core_marl import CoffeeShopMediator, SharedExperienceBuffer, SocialActor, S
 from core_marl.advice import AdvicePicker  # noqa: E402
 from core_marl.experience_buffer import ExperienceBatch  # noqa: E402
 from core_marl.mediator import MediatorConfig  # noqa: E402
+from core_marl.openness import LearnedOpenness, OpennessConfig  # noqa: E402
 from core_marl.trust import EarnedTrust  # noqa: E402
 from envs.needle.wrapper import NeedleWrapper  # noqa: E402
 from experiments.sharing_checks import CELLS, MOVES, add_row  # noqa: E402
@@ -76,7 +77,8 @@ def pick_by_voice(shared: SharedExperienceBuffer, n: int):
 
 
 def run(poison: str, start: float, defence: str, seed: int, steps: int, omega: float, meeting: int = 256,
-        clone_steps: int = 8) -> dict:
+        clone_steps: int = 8, learn: OpennessConfig | None = None) -> dict:
+    """With ``learn``, each agent adjusts its own openness and ``omega`` is ignored."""
     torch.set_num_threads(1)
     Distribution.set_default_validate_args(False)  # input checks only; saves time
     torch.manual_seed(seed)
@@ -85,6 +87,7 @@ def run(poison: str, start: float, defence: str, seed: int, steps: int, omega: f
     blind = [a for a in env.agent_ids if a not in (ORACLE, SABOTEUR)]
     agents = {a: PPOAgent(env.obs_space, env.act_space, PPOConfig(lr=1e-3)) for a in blind}
     actors = {a: SocialActor(ag, SocialActorConfig(id=a, omega_init=omega)) for a, ag in agents.items()}
+    learned, critic_loss, omegas = {a: LearnedOpenness(learn) for a in agents} if learn else {}, 0.0, []
     mediator = CoffeeShopMediator(env, MediatorConfig(
         shared_reward=False, baseline_filter=defence in ("filter", "both"),
         gossip_dampener=defence in ("dampener", "both")))
@@ -129,14 +132,19 @@ def run(poison: str, start: float, defence: str, seed: int, steps: int, omega: f
             continue
 
         for a, ag in agents.items():
+            if learned:
+                done = ag.buffers[a].data[:len(ag.buffers[a])]
+                actors[a].omega = learned[a].update(done["val"].numpy(), done["rew"].tolist(), critic_loss)
             with torch.no_grad():
                 last = ag.model(torch.as_tensor(obs[a]))[1].item()
             ag.update(last_vals={a: last})
-        rows, ratings, outcomes, _ = mediator.rate_experience(recent)
+        rows, ratings, outcomes, critic_loss = mediator.rate_experience(recent)
         shared.add(ratings, t, rows, outcomes)
         if picker:
             picker.watch(recent)
         recent = ExperienceBatch()
+        if learned:
+            omegas.append([x.omega for x in actors.values()])
         gossip, good = mediator.gossip_factor(), []
         teachers = {a: trust.teacher(a, mediator.averages()) for a in blind} if trust else {}
         for _ in range(clone_steps):
@@ -157,7 +165,8 @@ def run(poison: str, start: float, defence: str, seed: int, steps: int, omega: f
         curve.append({"t": t, "reach": right.prod(1).mean().item(), "gossip": gossip,
                       "good_moves": float(np.mean(good)) if good else None,
                       **({"trust": {a: trust.trust.get(a) for a in (ORACLE, SABOTEUR)}} if trust else {})})
-    return {"poison": poison, "start": start, "defence": defence, "seed": seed, "omega": omega, "steps": steps, "curve": curve}
+    return {"poison": poison, "start": start, "defence": defence, "seed": seed, "omega": omega, "steps": steps, "curve": curve,
+            **({"omegas": omegas} if learned else {})}
 
 
 def _job(kwargs: dict) -> dict:
