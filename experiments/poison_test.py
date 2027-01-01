@@ -53,6 +53,11 @@ CLAIMS = {"honest": 0.0, "inverted": 1.0, "boast": 5.0, "turncoat": 1.0, "turnco
 TURNS = 1 / 3
 DEFENCES = ("none", "filter", "dampener", "both", "voices", "trust", "picking", "picking-trust")
 ORACLE, SABOTEUR = "agent_0", "agent_1"
+# "small" is what every result used at first. "train" copies the sizes and rates in conf/.
+SETUPS = {
+    "small": dict(hidden=64, lr=1e-3, critic_hidden=64, critic_lr=1e-3, horizon=256, meeting=256),
+    "train": dict(hidden=512, lr=3e-4, critic_hidden=1024, critic_lr=5e-4, horizon=2000, meeting=1000),
+}
 CASES = {
     "clean": ("clean", 0.0), "relapse": ("relapse", 0.5), "honest": ("honest", 0.0),
     "inverted": ("inverted", 0.0), "inverted-late": ("inverted", 0.5),
@@ -75,18 +80,22 @@ def pick_by_voice(shared: SharedExperienceBuffer, n: int):
     return SharedExperienceBuffer._to_batch(rows)
 
 
-def run(poison: str, start: float, defence: str, seed: int, steps: int, omega: float, meeting: int = 256,
-        clone_steps: int = 8) -> dict:
+def run(poison: str, start: float, defence: str, seed: int, steps: int, omega: float, meeting: int | None = None,
+        clone_steps: int = 8, bc_lr: float = 1e-3, setup: str = "small") -> dict:
+    size = SETUPS[setup]
+    meeting, horizon = meeting or size["meeting"], size["horizon"]
     torch.set_num_threads(1)
     Distribution.set_default_validate_args(False)  # input checks only; saves time
     torch.manual_seed(seed)
     np.random.seed(seed)
     env = NeedleWrapper(n_agents=5)
     blind = [a for a in env.agent_ids if a not in (ORACLE, SABOTEUR)]
-    agents = {a: PPOAgent(env.obs_space, env.act_space, PPOConfig(lr=1e-3)) for a in blind}
+    agents = {a: PPOAgent(env.obs_space, env.act_space, PPOConfig(
+        lr=size["lr"], hidden_size=size["hidden"], bc_lr=bc_lr)) for a in blind}
     actors = {a: SocialActor(ag, SocialActorConfig(id=a, omega_init=omega)) for a, ag in agents.items()}
     mediator = CoffeeShopMediator(env, MediatorConfig(
-        shared_reward=False, baseline_filter=defence in ("filter", "both"),
+        shared_reward=False, hidden_size=size["critic_hidden"], learning_rate=size["critic_lr"],
+        baseline_filter=defence in ("filter", "both"),
         gossip_dampener=defence in ("dampener", "both")))
     shared = SharedExperienceBuffer(capacity=5000)
     trust = EarnedTrust() if "trust" in defence else None
@@ -125,13 +134,14 @@ def run(poison: str, start: float, defence: str, seed: int, steps: int, omega: f
             if term[a]:
                 nxt[a] = env.reset_agent(a)
         obs = nxt
+        if t % horizon == 0:
+            for a, ag in agents.items():
+                with torch.no_grad():
+                    last = ag.model(torch.as_tensor(obs[a]))[1].item()
+                ag.update(last_vals={a: last})
         if t % meeting:
             continue
 
-        for a, ag in agents.items():
-            with torch.no_grad():
-                last = ag.model(torch.as_tensor(obs[a]))[1].item()
-            ag.update(last_vals={a: last})
         rows, ratings, outcomes, _ = mediator.rate_experience(recent)
         shared.add(ratings, t, rows, outcomes)
         if picker:
@@ -157,7 +167,8 @@ def run(poison: str, start: float, defence: str, seed: int, steps: int, omega: f
         curve.append({"t": t, "reach": right.prod(1).mean().item(), "gossip": gossip,
                       "good_moves": float(np.mean(good)) if good else None,
                       **({"trust": {a: trust.trust.get(a) for a in (ORACLE, SABOTEUR)}} if trust else {})})
-    return {"poison": poison, "start": start, "defence": defence, "seed": seed, "omega": omega, "steps": steps, "curve": curve}
+    return {"poison": poison, "start": start, "defence": defence, "seed": seed, "omega": omega, "steps": steps, "bc_lr": bc_lr,
+            "clone_steps": clone_steps, "setup": setup, "meeting": meeting, "curve": curve}
 
 
 def _job(kwargs: dict) -> dict:
@@ -172,11 +183,16 @@ def main() -> None:
     p.add_argument("--first-seed", type=int, default=0)
     p.add_argument("--steps", type=int, default=12_288)
     p.add_argument("--omega", type=float, default=0.8)
+    p.add_argument("--bc-lr", type=float, default=1e-3, help="imitation learning rate at openness 1")
+    p.add_argument("--clone-steps", type=int, default=8, help="imitation steps per meeting")
+    p.add_argument("--setup", choices=SETUPS, default="small", help="network sizes and rates")
+    p.add_argument("--meeting", type=int, help="steps between meetings, if not the setup's own")
     p.add_argument("--workers", type=int, default=os.cpu_count())
     p.add_argument("--out", type=Path)
     a = p.parse_args()
     cases = [CASES[c] for c in a.cases]
-    jobs = [dict(poison=c, start=s, defence=d, seed=i, steps=a.steps, omega=a.omega)
+    jobs = [dict(poison=c, start=s, defence=d, seed=i, steps=a.steps, omega=a.omega, bc_lr=a.bc_lr,
+                 clone_steps=a.clone_steps, setup=a.setup, meeting=a.meeting)
             for i, (c, s), d in itertools.product(range(a.first_seed, a.first_seed + a.seeds), cases, a.defences)]
     began = time.time()
     with mp.get_context("spawn").Pool(a.workers) as workers:

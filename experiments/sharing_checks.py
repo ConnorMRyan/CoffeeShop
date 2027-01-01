@@ -69,14 +69,15 @@ def poison() -> ExperienceBatch:
     return batch
 
 
-def run(scenario: str, pick: str, omega: float, seed: int, steps: int, clone_steps: int, meeting: int = 256) -> dict:
+def run(scenario: str, pick: str, omega: float, seed: int, steps: int, clone_steps: int, meeting: int = 256,
+        bc_lr: float = 1e-3) -> dict:
     torch.set_num_threads(1)
     Distribution.set_default_validate_args(False)  # input checks only; saves time
     torch.manual_seed(seed)
     np.random.seed(seed)
     env = NeedleWrapper(n_agents=4)
     blind = env.agent_ids[1:]
-    agents = {a: PPOAgent(env.obs_space, env.act_space, PPOConfig(lr=1e-3)) for a in blind}
+    agents = {a: PPOAgent(env.obs_space, env.act_space, PPOConfig(lr=1e-3, bc_lr=bc_lr)) for a in blind}
     actors = {a: SocialActor(ag, SocialActorConfig(id=a, omega_init=omega)) for a, ag in agents.items()}
     mediator = CoffeeShopMediator(env, MediatorConfig(shared_reward=False))
     shared = SharedExperienceBuffer(capacity=5000)
@@ -154,7 +155,7 @@ def run(scenario: str, pick: str, omega: float, seed: int, steps: int, clone_ste
             "good_moves": float(np.mean(good)),
         })
     finite = all(torch.isfinite(p).all().item() for ag in agents.values() for p in ag.model.parameters())
-    return {"scenario": scenario, "pick": pick, "omega": omega, "seed": seed, "clone_steps": clone_steps,
+    return {"scenario": scenario, "pick": pick, "omega": omega, "seed": seed, "clone_steps": clone_steps, "bc_lr": bc_lr,
             "wins": wins, "episodes": int(episodes), "finite": finite, "curve": curve}
 
 
@@ -170,10 +171,12 @@ def main() -> None:
     p.add_argument("--clone-steps", nargs="+", type=int, default=[1, 8], help="imitation steps per meeting; scripts/train.py now does 8, it used to do 1")
     p.add_argument("--seeds", type=int, default=3)
     p.add_argument("--steps", type=int, default=10_240)
+    p.add_argument("--bc-lr", type=float, default=1e-3,
+                   help="imitation learning rate at openness 1; was 1e-3 when this study ran, now 4e-3")
     p.add_argument("--workers", type=int, default=os.cpu_count())
     p.add_argument("--out", type=Path)
     a = p.parse_args()
-    jobs = [dict(scenario=s, pick=k, omega=w, seed=i, steps=a.steps, clone_steps=c)
+    jobs = [dict(scenario=s, pick=k, omega=w, seed=i, steps=a.steps, clone_steps=c, bc_lr=a.bc_lr)
             for i, s, k, c, w in
             itertools.product(range(a.seeds), a.scenarios, a.picks, a.clone_steps, a.omegas)]
     began = time.time()

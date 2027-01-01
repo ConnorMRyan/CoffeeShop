@@ -12,6 +12,7 @@ How to keep both solutions alive once agents learn from reward: [strategies.md](
 
 Does the sharing path work, before spending GPU time on it? See [sharing_checks.md](sharing_checks.md).
 Which of the fixes mattered, switched on one at a time: [fix_ablation.md](fix_ablation.md).
+Why copying is now four times faster at the default openness: [openness.md](openness.md).
 
 ## Poison test
 

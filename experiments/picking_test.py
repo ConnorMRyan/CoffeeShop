@@ -70,13 +70,13 @@ class Crowd:
 
 
 def run(variant: str, arm: str, seed: int, steps: int, size: int, n_agents: int, omega: float,
-        meeting: int = 256, clone_steps: int = 8) -> dict:
+        meeting: int = 256, clone_steps: int = 8, bc_lr: float = 1e-3) -> dict:
     torch.set_num_threads(1)
     Distribution.set_default_validate_args(False)  # input checks only; saves time
     torch.manual_seed(seed)
     np.random.seed(seed)
     env = TwoRoutesWrapper(variant, size, n_agents, seed=seed)
-    space, cfg = _Box(env.obs_dim + 2), PPOConfig(lr=1e-3)  # 2 unused inputs, so evaluate() can be reused
+    space, cfg = _Box(env.obs_dim + 2), PPOConfig(lr=1e-3, bc_lr=bc_lr)  # 2 unused inputs, so evaluate() can be reused
     agents = {a: SteeringPPO(space, cfg) if variant == "steer" else PPOAgent(space, _Discrete(4), cfg)
               for a in env.agent_ids}
     actors = {a: SocialActor(ag, SocialActorConfig(id=a, omega_init=omega)) for a, ag in agents.items()}
@@ -157,11 +157,13 @@ def main() -> None:
     p.add_argument("--size", type=int, default=9)
     p.add_argument("--agents", type=int, default=8)
     p.add_argument("--omegas", nargs="+", type=float, default=[0.2, 0.8])
+    p.add_argument("--bc-lr", type=float, default=1e-3,
+                   help="imitation learning rate at openness 1; was 1e-3 when this study ran, now 4e-3")
     p.add_argument("--workers", type=int, default=os.cpu_count())
     p.add_argument("--out", type=Path)
     a = p.parse_args()
     # Openness means nothing without sharing, so that arm runs once
-    jobs = [dict(variant=v, arm=m, seed=s, steps=a.steps, size=a.size, n_agents=a.agents, omega=w)
+    jobs = [dict(variant=v, arm=m, seed=s, steps=a.steps, size=a.size, n_agents=a.agents, omega=w, bc_lr=a.bc_lr)
             for s, v, m, w in itertools.product(range(a.first_seed, a.first_seed + a.seeds), a.variants, a.arms, a.omegas)
             if m != "none" or w == a.omegas[0]]
     began = time.time()

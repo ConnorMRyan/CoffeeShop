@@ -140,7 +140,7 @@ The needle maze is a 6x6 grid with one hidden 15-step path. Any wrong step ends 
 
 The original rule failed because, even with a perfect oracle, all 32 selected steps were copies of the final one. The corrected rule (Sections 3.1 and 4.1) shares the whole route.
 
-The result depends strongly on openness. At ω = 0.2, only one of three seeds had made progress after 10,240 steps. With 30,720 steps, ω = 0.2 reached 99% on both of the 2 seeds tried. The best setting, ω = 0.8, lies just above the [0.05, 0.75] range that Section 4.1 allows for learned openness.
+The result depends strongly on openness. At ω = 0.2, only one of three seeds had made progress after 10,240 steps. With 30,720 steps, ω = 0.2 reached 99% on both of the 2 seeds tried. The best setting, ω = 0.8, lies just above the [0.05, 0.75] range that Section 4.1 allows for learned openness. These results used a copying learning rate of 0.001 at ω = 1. Raising it to 0.004, now the default, takes ω = 0.2 to 98% (10 seeds), but agents with no defence then also lose more to a misreporting peer.
 
 ### 6.2 Overcooked-AI
 
@@ -216,6 +216,7 @@ Averaging is a real problem when agents only copy, and labels fix it. Once PPO t
 ### 6.6 Data and Code
 
 - Needle maze: [`results/sharing_checks.md`](results/sharing_checks.md)
+- Copying rate and openness: [`results/openness.md`](results/openness.md)
 - Poison tests and earned trust: [`results/poison_test.md`](results/poison_test.md)
 - Two routes: [`results/two_routes.md`](results/two_routes.md) and [`results/strategies.md`](results/strategies.md)
 - Overcooked: [results by seed](https://github.com/ConnorMRyan/CoffeeShop/blob/19fe76cec77643956f1fff3b30bbfeb65c66ed47/experiments/sharing_comparison/RESULTS.md), with the runs of the [first](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53055658180), [second](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53078698347) and [third, pending](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53099298911) tests
