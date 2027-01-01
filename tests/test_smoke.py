@@ -1,8 +1,7 @@
-import pytest
 import torch
 import numpy as np
 from core_marl.social_actor import SocialActor, SocialActorConfig
-from core_marl.experience_buffer import ExperienceBuffer, ExperienceBatch
+from core_marl.experience_buffer import ExperienceBuffer
 from agents.ppo import PPOAgent, PPOConfig
 
 
@@ -20,11 +19,11 @@ class FakeActSpace:
 
 def test_imports():
     """Verify that core modules import without error."""
-    from core_marl.mediator import CoffeeShopMediator
-    from core_marl.social_actor import SocialActor
-    from core_marl.experience_buffer import ExperienceBuffer
-    from agents.ppo import PPOAgent
-    from utils.metrics import Metrics
+    from core_marl.mediator import CoffeeShopMediator  # noqa: F401
+    from core_marl.social_actor import SocialActor  # noqa: F401
+    from core_marl.experience_buffer import ExperienceBuffer  # noqa: F401
+    from agents.ppo import PPOAgent  # noqa: F401
+    from utils.metrics import Metrics  # noqa: F401
 
 
 def test_ppo_agent_instantiation():

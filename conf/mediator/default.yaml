@@ -1,14 +1,7 @@
 # CoffeeShopMediator Config
-buffer_capacity: 100000
 gamma: 0.99
-epsilon_td: 0.05
-synergy_alpha: 0.3
 critic_lr: 5e-4
 critic_hidden: 1024
-tau: 5.0
-tau_min: 0.5
-baseline_max_jump: 2.0
-target_tau: 0.005   # Polyak coefficient for critic target network soft-update
 encoder: auto   # cnn for worlds seen as images, such as Crafter, and mlp for the rest; or name one
 baseline_filter: true   # agents skip shared episodes that did worse than their own average
 gossip_dampener: false  # everyone copies less while the population is doing badly; see results/poison_test.md

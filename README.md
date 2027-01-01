@@ -94,7 +94,7 @@ To add an environment, subclass `SocialEnvWrapper` in `envs/base.py` and add it 
 
 - There are no scored Crafter or NetHack results. NetHack has a single agent, so sharing does nothing there.
 - Learned openness, where agents set their own, can only fall so far. It's off by default.
-- The SAC agent and the AIsaac environment are placeholders.
+- The AIsaac environment is a placeholder.
 
 ## Test it
 
