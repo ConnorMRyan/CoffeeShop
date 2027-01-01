@@ -9,6 +9,7 @@ from utils import get_logger, Metrics
 from utils.checkpointing import Checkpointer
 from core_marl import CoffeeShopMediator, SocialActor, SocialActorConfig, ExperienceBuffer, SharedExperienceBuffer
 from core_marl.mediator import MediatorConfig
+from core_marl.trust import EarnedTrust
 from envs import SocialEnvWrapper
 import numpy as np
 import torch
@@ -138,6 +139,7 @@ def main(cfg: DictConfig) -> None:
         gossip_dampener=cfg.mediator.get("gossip_dampener", False),
     )
     mediator = CoffeeShopMediator(env, config=mediator_cfg)
+    trust = EarnedTrust() if cfg.mediator.get("earned_trust", False) else None
 
     # 2. Build one agent, with its own network, per agent ID
     # Pass obs_dim explicitly so Dict obs spaces (e.g. NLE) use the wrapper's
@@ -192,6 +194,8 @@ def main(cfg: DictConfig) -> None:
         mediator.optimizer.load_state_dict(ckpt["mediator_optimizer"])
         if "mediator_stats" in ckpt:
             mediator.load_stats_state(ckpt["mediator_stats"])
+        if trust and ckpt.get("trust"):
+            trust.load_state_dict(ckpt["trust"])
         resume_step = int(ckpt["step"])
         log.info({"msg": f"Resumed at step {resume_step}"})
 
@@ -273,9 +277,16 @@ def main(cfg: DictConfig) -> None:
             metrics.update({"mediator_critic_loss": critic_loss, "gossip_factor": gossip})
             shared_buffer.add(ratings, timestamp=t, batch=steps, outcomes=outcomes)
 
+            # With earned trust, each agent copies one teacher at a time, or nobody
+            teachers = {aid: trust.teacher(aid, mediator.averages()) for aid in actors} if trust else {}
+            if trust:
+                metrics.update({f"{aid}_trust": value for aid, value in trust.trust.items()})
+
             for _ in range(cfg.run.get("imitation_steps", 8)):
                 for aid, actor in actors.items():
-                    picked = shared_buffer.sample(n=32, min_outcome=mediator.baseline(aid))
+                    if trust and teachers[aid] is None:
+                        continue
+                    picked = shared_buffer.sample(n=32, min_outcome=mediator.baseline(aid), source=teachers.get(aid))
                     if not picked.observations:
                         continue  # nothing shared is worth this agent copying yet
                     flat_obs = np.stack([o for row in picked.observations for o in row.values()])
@@ -314,6 +325,7 @@ def main(cfg: DictConfig) -> None:
                     "mediator_critic":   mediator.critic,
                     "mediator_optimizer": mediator.optimizer,
                     "mediator_stats":    mediator.stats_state(),
+                    "trust":             trust.state_dict() if trust else None,
                     "step":              t + 1,
                     "rng_torch":         torch.get_rng_state(),
                     "rng_numpy":         np.random.get_state(),

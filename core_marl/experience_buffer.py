@@ -122,15 +122,20 @@ class SharedExperienceBuffer:
 
         return self._to_batch(heapq.nlargest(n, self._storage, key=effective_priority))
 
-    def sample(self, n: int = 32, min_outcome: float = -math.inf) -> ExperienceBatch:
+    def sample(self, n: int = 32, min_outcome: float = -math.inf,
+               source: str | None = None) -> ExperienceBatch:
         """Draw ``n`` memories at random, in proportion to their decayed priority.
 
-        Memories from episodes that earned less than ``min_outcome`` are left out.
+        Memories from episodes that earned less than ``min_outcome`` are left out,
+        and so is everyone but ``source`` if it is given.
 
         Memories with no priority are never drawn, so the batch is empty when
         nothing in the buffer is worth sharing.
         """
-        ranks = np.array([m.rank if m.outcome >= min_outcome else -math.inf for m in self._storage])
+        ranks = np.array([
+            m.rank if m.outcome >= min_outcome and (source is None or source in m.data[0]) else -math.inf
+            for m in self._storage
+        ])
         if not np.isfinite(ranks).any():
             return ExperienceBatch()
         weights = np.exp(ranks - ranks.max())

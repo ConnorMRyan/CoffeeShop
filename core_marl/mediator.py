@@ -81,8 +81,12 @@ class CoffeeShopMediator:
             return -math.inf
         return sum(done) / len(done)
 
+    def averages(self) -> Dict[str, float]:
+        """Every agent's average episode reward, as reported."""
+        return {a: sum(d) / len(d) for a, d in self._recent.items() if d}
+
     def _population_average(self) -> float | None:
-        means = [sum(d) / len(d) for d in self._recent.values() if d]
+        means = list(self.averages().values())
         return sum(means) / len(means) if means else None
 
     def gossip_factor(self) -> float:
