@@ -28,6 +28,9 @@ def make_env(name: str, params: Dict[str, Any], render_mode: Optional[str] = Non
     if name == "aisaac":
         from envs.aisaac.wrapper import AIsaacWrapper
         return AIsaacWrapper(**params)
+    if name == "two_routes":
+        from envs.two_routes.wrapper import TwoRoutesWrapper
+        return TwoRoutesWrapper(**params)
     raise ValueError(f"Unknown env name: {name!r}")
 
 def _env_idx(agent_id: str) -> int:
