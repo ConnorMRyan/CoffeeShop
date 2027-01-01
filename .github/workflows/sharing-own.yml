@@ -1,0 +1,105 @@
+name: Own-experience control
+
+# The same updates as whole-route sharing, but from each agent's own steps only.
+# 10 seeds in each kitchen, 2M steps.
+on:
+  push:
+    branches: ["claude/project-thread-izba56"]
+    paths: [".github/workflows/sharing-own.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  STEPS: 2000000
+
+defaults:
+  run:
+    working-directory: experiments/sharing_comparison
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      max-parallel: 15   # leave room for the repository's other checks (limit is 20)
+      matrix:
+        include:
+          - { id: f0, env: forced_cooperation, seeds: "0 1", arms: "own" }
+          - { id: f2, env: forced_cooperation, seeds: "2 3", arms: "own" }
+          - { id: f4, env: forced_cooperation, seeds: "4 5", arms: "own" }
+          - { id: f6, env: forced_cooperation, seeds: "6 7", arms: "own" }
+          - { id: f8, env: forced_cooperation, seeds: "8 9", arms: "own" }
+          - { id: o0, env: overcooked, seeds: "0 1", arms: "own" }
+          - { id: o2, env: overcooked, seeds: "2 3", arms: "own" }
+          - { id: o4, env: overcooked, seeds: "4 5", arms: "own" }
+          - { id: o6, env: overcooked, seeds: "6 7", arms: "own" }
+          - { id: o8, env: overcooked, seeds: "8 9", arms: "own" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Install
+        run: |
+          pip install torch==2.2.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+      - name: Smoke test
+        run: python run.py --env ${{ matrix.env }} --steps 3000 --seeds 0 --arms own --jobs 1 --out /tmp/smoke
+      - name: Train
+        timeout-minutes: 340
+        run: python run.py --env ${{ matrix.env }} --steps "$STEPS" --seeds ${{ matrix.seeds }} --arms ${{ matrix.arms }} --jobs 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: own-${{ matrix.id }}
+          path: experiments/sharing_comparison/runs/
+          retention-days: 90
+
+  analyze:
+    needs: train
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install "numpy<2" tensorboard
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 53055658180
+          github-token: ${{ github.token }}
+          pattern: seed-*
+          path: experiments/sharing_comparison/runs/
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 53078698347
+          github-token: ${{ github.token }}
+          pattern: fixed-*
+          path: experiments/sharing_comparison/runs/
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 53099298911
+          github-token: ${{ github.token }}
+          pattern: kitchen-*
+          path: experiments/sharing_comparison/runs/
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: own-*
+          path: experiments/sharing_comparison/runs/
+          merge-multiple: true
+      - name: Compare
+        run: |
+          {
+            for d in forced_cooperation overcooked; do
+              echo "$d paths vs own, soup score"; python analyze.py "runs/${d}_$STEPS" paths own
+              echo; echo "$d own vs baseline, soup score"; python analyze.py "runs/${d}_$STEPS" own baseline
+              echo; python curves.py "runs/${d}_$STEPS" | grep -A6 "^own"
+            done
+          } | tee result.txt
+          { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

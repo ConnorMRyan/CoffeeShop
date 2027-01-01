@@ -26,3 +26,12 @@ def test_reads_only_others_and_keeps_steps_matched():
     assert torch.equal(obs[:, 0].long(), actions)
     assert actions.min() >= 100 and (actions % 2 == 1).all()
     assert PathBuffer().sample(0, 0, 4, rng) is None
+
+
+def test_own_only_reads_nothing_from_others():
+    buf = PathBuffer(own_only=True)
+    for source in (0, 1):
+        ids = torch.arange(50) + 100 * source
+        buf.add(source, ids[:, None].float(), ids, np.ones(50), end_time=49)
+    _, actions = buf.sample(0, 49, 500, np.random.default_rng(0))
+    assert actions.max() < 100

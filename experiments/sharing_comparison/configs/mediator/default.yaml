@@ -9,6 +9,7 @@ synergy_alpha: 0.3
 sharing_fixes: false
 # Share the whole way to a success instead of single rewarded steps. Needs
 # sharing_fixes. See core_marl/paths.py.
+sharing_own_only: false  # control for sharing_paths: imitate only your own steps
 sharing_paths: false
 memory_max_age: 100000   # in pushed transitions; only used with sharing_fixes
 critic_lr: 5e-4

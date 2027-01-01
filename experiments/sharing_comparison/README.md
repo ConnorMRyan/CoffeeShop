@@ -69,3 +69,14 @@ Chosen before the runs:
 - Main measure: whole-run soup score, each sharing arm against `baseline`.
 - `forced_cooperation` may have few deliveries, so the training return
   (`ep_return_env`, which includes partial credit) is the second measure there.
+
+## Fourth test: is it the sharing?
+
+`paths` adds imitation updates that the baseline does not have. The `own` arm
+(`mediator.sharing_own_only=true`) makes the same number of updates, picked the
+same way, but only from the agent's own steps. Its pool is smaller: one agent's
+recent rollouts instead of three.
+
+Chosen before the runs: `own` in both kitchens, seeds 0 to 9, 2M steps. Main
+measure: whole-run soup score, `paths` against `own`. If they are level, the
+gain comes from the extra updates and not from sharing.

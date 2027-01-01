@@ -58,3 +58,55 @@ Bonferroni correction it is about 0.04.
 
 The fix did make sharing stronger: the quality gate stayed between about 0.62
 and 0.75 in every run, against 0.135 in the second half of the first test.
+
+# Third test: a harder kitchen, and sharing whole routes, 10 seeds each way
+
+Finished 2027-01-01: [runs and curves](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53099298911).
+The README gives the arms and the measures chosen beforehand. The `cramped_room`
+baseline is reused from the earlier tests. `fixed` in `cramped_room` is the second test above.
+
+| Kitchen and arm | Measure | Period | Arm | No sharing | Difference | 95% bootstrap interval | Permutation p |
+|---|---|---|---|---|---|---|---|
+| forced_cooperation, `fixed` | soup score | first quarter | 6.1 | 5.5 | +0.6 | -3.5 to +4.7 | 0.785 |
+| forced_cooperation, `fixed` | soup score | whole run | 34.5 | 31.4 | +3.1 | -5.8 to +12.9 | 0.561 |
+| forced_cooperation, `fixed` | soup score | last 10% | 45.4 | 46.1 | -0.8 | -13.2 to +13.9 | 0.923 |
+| forced_cooperation, `fixed` | training return | first quarter | 25.1 | 22.2 | +2.9 | -5.3 to +11.2 | 0.524 |
+| forced_cooperation, `fixed` | training return | whole run | 81.7 | 72.2 | +9.6 | +1.1 to +19.0 | 0.058 |
+| forced_cooperation, `fixed` | training return | last 10% | 101.9 | 98.4 | +3.5 | -13.9 to +22.1 | 0.727 |
+| forced_cooperation, `paths` | soup score | first quarter | 1.9 | 5.5 | -3.6 | -6.9 to -0.7 | 0.035 |
+| forced_cooperation, `paths` | soup score | whole run | 58.6 | 31.4 | +27.2 | +20.8 to +35.5 | <0.001 |
+| forced_cooperation, `paths` | soup score | last 10% | 109.1 | 46.1 | +62.9 | +52.7 to +75.6 | <0.001 |
+| forced_cooperation, `paths` | training return | first quarter | 23.5 | 22.2 | +1.3 | -5.6 to +7.8 | 0.718 |
+| forced_cooperation, `paths` | training return | whole run | 124.1 | 72.2 | +52.0 | +44.0 to +60.8 | <0.001 |
+| forced_cooperation, `paths` | training return | last 10% | 210.9 | 98.4 | +112.5 | +97.5 to +128.8 | <0.001 |
+| cramped_room, `paths` | soup score | first quarter | 2.8 | 34.6 | -31.7 | -36.6 to -26.9 | <0.001 |
+| cramped_room, `paths` | soup score | whole run | 65.7 | 57.0 | +8.6 | +1.3 to +15.3 | 0.036 |
+| cramped_room, `paths` | soup score | last 10% | 151.9 | 68.6 | +83.3 | +71.9 to +93.2 | <0.001 |
+
+Whole-run soup score by seed:
+
+| Seed | forced, `fixed` | forced, `paths` | forced, no sharing | cramped, `paths` | cramped, no sharing |
+|---|---|---|---|---|---|
+| 0 | 42.4 | 62.2 | 41.3 | 70.2 | 59.4 |
+| 1 | 42.4 | 57.5 | 36.1 | 45.6 | 63.1 |
+| 2 | 48.3 | 64.3 | 36.5 | 68.6 | 51.2 |
+| 3 | 32.8 | 51.9 | 36.7 | 55 | 72.7 |
+| 4 | 13.8 | 64.5 | 28.7 | 67 | 47.8 |
+| 5 | 38.3 | 50.4 | 37.7 | 63.8 | 48.5 |
+| 6 | 19.6 | 55.5 | 35.5 | 73.8 | 53.9 |
+| 7 | 33.2 | 62 | 34.1 | 71 | 56.1 |
+| 8 | 34.7 | 58.6 | 27.2 | 75.8 | 56 |
+| 9 | 39.7 | 58.8 | 0 | 65.8 | 61.8 |
+| **Mean** | **34.5** | **58.6** | **31.4** | **65.7** | **57.0** |
+
+`paths` beat no sharing on the main measure in both kitchens, by a wide margin at
+the end of training, after a slower start. `fixed` again showed no clear benefit in soup score.
+
+Limits:
+
+- `paths` also gives each agent extra imitation updates with their own optimizer,
+  which the baseline lacks. This test cannot tell whether the gain comes from other
+  agents' experience or from those updates. The `own` arm tests that.
+- `fixed` mostly copied steps that were already rewarded (81% in the second half of a
+  10k-step check), so the first two tests do not speak to sharing whole routes.
+- p values are not adjusted for the number of comparisons.

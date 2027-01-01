@@ -40,7 +40,8 @@ class Rollout:
 class PathBuffer:
     """Recent rollouts from every agent, sampled by worth with decay by age."""
 
-    def __init__(self, per_agent: int = 10, gamma_time: float = 0.999) -> None:
+    def __init__(self, per_agent: int = 10, gamma_time: float = 0.999, own_only: bool = False) -> None:
+        self.own_only = own_only  # control: same updates, but nothing from others
         self.per_agent, self.gamma_time = per_agent, gamma_time
         self._rollouts: dict = {}
 
@@ -50,8 +51,8 @@ class PathBuffer:
             Rollout(source, obs, actions, worth, times))
 
     def sample(self, reader, now: int, n: int, rng) -> Optional[Tuple[torch.Tensor, torch.Tensor]]:
-        """n steps recorded by other agents, or None if nothing is worth copying."""
-        rollouts = [r for s, q in self._rollouts.items() if s != reader for r in q]
+        """n steps recorded by other agents (own steps if own_only), or None if nothing is worth copying."""
+        rollouts = [r for s, q in self._rollouts.items() if (s == reader) == self.own_only for r in q]
         if not rollouts:
             return None
         weights = np.concatenate([r.worth * self.gamma_time ** (now - r.times) for r in rollouts])

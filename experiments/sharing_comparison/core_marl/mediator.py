@@ -104,10 +104,11 @@ class CoffeeShopMediator:
             target_tau:          float = 0.005,
             sharing_fixes:       bool  = False,
             sharing_paths:       bool  = False,
+            sharing_own_only:    bool  = False,
             memory_max_age:      int   = 100_000,
     ):
         self.sharing_fixes = sharing_fixes
-        self.paths = PathBuffer() if sharing_paths else None
+        self.paths = PathBuffer(own_only=sharing_own_only) if sharing_paths else None
         # Critic loss divided by the variance of its targets: 0 is a perfect
         # critic, 1 is no better than predicting the mean.
         self.relative_critic_loss = 1.0

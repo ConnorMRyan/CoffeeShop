@@ -161,6 +161,7 @@ def main() -> None:
         target_tau=m_cfg.get("target_tau", 0.005),
         sharing_fixes=m_cfg.get("sharing_fixes", False),
         sharing_paths=m_cfg.get("sharing_paths", False),
+        sharing_own_only=m_cfg.get("sharing_own_only", False),
         memory_max_age=m_cfg.get("memory_max_age", 100_000),
     )
     actors = make_actors(runner, mediator, cfg)
