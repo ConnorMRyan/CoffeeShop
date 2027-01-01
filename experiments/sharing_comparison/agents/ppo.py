@@ -152,6 +152,7 @@ class RolloutBuffer:
         self.dones:           List[bool]         = []
         self.truncateds:      List[bool]         = []
         self._last_val:       float              = 0.0
+        self._n_pushed:       int                = 0
 
         self._pending: Optional[tuple] = None
         self._lock = threading.Lock()
@@ -221,6 +222,12 @@ class RolloutBuffer:
                 )
             ]
 
+    def new_transitions(self, agent_id: str) -> List[Transition]:
+        """Transitions recorded since the last call."""
+        fresh = self.to_transitions(agent_id)[self._n_pushed:]
+        self._n_pushed += len(fresh)
+        return fresh
+
     def get(self, last_val: float = 0.0) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Convert buffer content to stacked tensors/arrays for training."""
         with self._lock:
@@ -260,6 +267,7 @@ class RolloutBuffer:
             self.values.clear()
             self.dones.clear()
             self.truncateds.clear()
+            self._n_pushed = 0
             self._last_val = 0.0
             self._pending = None
 
@@ -409,6 +417,9 @@ class PPOAgent:
             value_variance = 0.0
         self._variance_history.append(value_variance)
 
+        if self.mediator.sharing_fixes:
+            self._last_critic_loss = self.mediator.relative_critic_loss
+
         if self.vanilla:
             # Pure PPO: no social updates, no openness, no peer memories.
             pass
@@ -514,7 +525,11 @@ class PPOAgent:
             return torch.zeros(1, device=self.device).squeeze()
 
         priorities   = torch.tensor([m.priority for m in peer_memories], dtype=torch.float32)
-        weights      = F.softmax(priorities, dim=0).to(self.device)
+        if self.mediator.sharing_fixes:
+            # Memories were already sampled by priority, so weight them equally.
+            weights  = torch.full_like(priorities, 1.0 / len(priorities)).to(self.device)
+        else:
+            weights  = F.softmax(priorities, dim=0).to(self.device)
         peer_obs     = torch.stack([m.transition.obs    for m in peer_memories]).to(self.device)
         peer_actions = torch.stack([m.transition.action for m in peer_memories]).to(self.device)
         logits, _    = self.model(peer_obs)
@@ -554,4 +569,8 @@ class PPOAgent:
         return advantages, advantages + values[:n]
 
     def _push_to_mediator(self) -> None:
-        self.mediator.batch_push(self.buffer.to_transitions(self.agent_id))
+        transitions = (
+            self.buffer.new_transitions(self.agent_id) if self.mediator.sharing_fixes
+            else self.buffer.to_transitions(self.agent_id)
+        )
+        self.mediator.batch_push(transitions)

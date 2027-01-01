@@ -100,7 +100,13 @@ class CoffeeShopMediator:
             tau_min:             float = 0.5,
             baseline_max_jump:   float = 2.0,
             target_tau:          float = 0.005,
+            sharing_fixes:       bool  = False,
+            memory_max_age:      int   = 100_000,
     ):
+        self.sharing_fixes = sharing_fixes
+        # Critic loss divided by the variance of its targets: 0 is a perfect
+        # critic, 1 is no better than predicting the mean.
+        self.relative_critic_loss = 1.0
         self.gamma         = gamma
         self.epsilon_td    = epsilon_td
         self.synergy_alpha = synergy_alpha
@@ -133,7 +139,8 @@ class CoffeeShopMediator:
         self.critic_opt = torch.optim.Adam(self.critic.parameters(), lr=critic_lr)
 
         # ── Shared prioritized buffer ─────────────────────────────────────
-        self._buffer = PrioritizedBuffer(buffer_capacity)
+        self._buffer = PrioritizedBuffer(
+            buffer_capacity, max_age=memory_max_age if sharing_fixes else None)
         self._value_history: Dict[str, deque] = defaultdict(lambda: deque(maxlen=50))
 
         # ── Global Gossip & Skepticism Tracking ───────────────────────────
@@ -452,6 +459,15 @@ class CoffeeShopMediator:
                 p *= 1.5
             return p
 
+        if self.sharing_fixes:
+            # Sample in proportion to priority, so that agents do not receive
+            # the same few top memories every time.
+            p = np.array([max(adjusted_priority(m), 0.0) for m in candidates])
+            p = p + 1e-6
+            k = min(n, len(candidates))
+            picks = self._rng.choice(len(candidates), size=k, replace=False, p=p / p.sum())
+            return [candidates[i] for i in picks if self._rng.random() < effective_openness]
+
         # Use nlargest to avoid sorting the entire candidates list if we only need n
         if len(candidates) > n:
             top = heapq.nlargest(n, candidates, key=adjusted_priority)
@@ -490,6 +506,11 @@ class CoffeeShopMediator:
 
         values = self.critic(g_obs)
         loss   = nn.functional.mse_loss(values, td_targets)
+
+        variance = float(td_targets.var(unbiased=False))
+        if variance > 1e-8:
+            relative = min(loss.item() / variance, 10.0)
+            self.relative_critic_loss += 0.05 * (relative - self.relative_critic_loss)
 
         self.critic_opt.zero_grad(set_to_none=True)
         loss.backward()

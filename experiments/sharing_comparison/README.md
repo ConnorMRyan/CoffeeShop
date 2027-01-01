@@ -28,3 +28,23 @@ Known limits of the sharing method, left as they were:
   critic-quality gate does not react to the critic.
 - Few memories are shared: in 15k-step checks, each broadcast passed on about
   6 single transitions, mostly the same high-reward ones each time.
+
+## Second test: corrected sharing
+
+`mediator.sharing_fixes=true` (the `fixed` arm) changes four things. Turning it
+off gives the first test's behaviour.
+
+- The quality gate follows the critic's loss relative to the variance of its
+  targets. It was stuck at its starting value.
+- Each transition is pushed once. Before, most were pushed several times.
+- Memories older than 100,000 pushes expire.
+- Memories are sampled in proportion to priority and weighted equally, rather
+  than always taking the top 16.
+
+Main measure, chosen before the runs: mean score over the whole run, `fixed`
+against `baseline`, seeds 0 to 9. Baseline seeds 0 to 4 come from the first test.
+
+```bash
+python run.py --arms fixed baseline --seeds 0 1 2 3 4 5 6 7 8 9 --jobs 4
+python analyze.py runs/overcooked_2000000 fixed baseline
+```

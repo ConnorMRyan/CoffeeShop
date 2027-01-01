@@ -48,8 +48,11 @@ class PrioritizedBuffer:
     never compared directly (they contain tensors, which are not orderable).
     """
 
-    def __init__(self, capacity: int) -> None:
+    def __init__(self, capacity: int, max_age: Optional[int] = None) -> None:
         self._capacity = capacity
+        # With max_age, entries older than that many pushes are dropped, so
+        # early memories cannot occupy the buffer for the whole run.
+        self._max_age = max_age
         self._heap: List[tuple] = []   # (priority, counter, ScoredMemory)
         self._counter = 0
         self._lock = threading.Lock()
@@ -58,6 +61,10 @@ class PrioritizedBuffer:
         with self._lock:
             entry = (memory.priority, self._counter, memory)
             self._counter += 1
+            if self._max_age and self._counter % 1024 == 0:
+                oldest = self._counter - self._max_age
+                self._heap = [e for e in self._heap if e[1] >= oldest]
+                heapq.heapify(self._heap)
             if len(self._heap) < self._capacity:
                 heapq.heappush(self._heap, entry)
             elif memory.priority > self._heap[0][0]:

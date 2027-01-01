@@ -1,0 +1,86 @@
+name: Corrected sharing comparison
+
+# Corrected sharing against no sharing, 10 seeds each, 2M steps. Baseline seeds
+# 0 to 4 are reused from the first "Sharing comparison" run.
+on:
+  push:
+    branches: ["claude/project-thread-izba56"]
+    paths: [".github/workflows/sharing-fixed.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  STEPS: 2000000
+
+defaults:
+  run:
+    working-directory: experiments/sharing_comparison
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: a, seeds: "0 1", arms: "fixed" }
+          - { id: b, seeds: "2 3", arms: "fixed" }
+          - { id: c, seeds: "4", arms: "fixed" }
+          - { id: d, seeds: "5", arms: "fixed baseline" }
+          - { id: e, seeds: "6", arms: "fixed baseline" }
+          - { id: f, seeds: "7", arms: "fixed baseline" }
+          - { id: g, seeds: "8", arms: "fixed baseline" }
+          - { id: h, seeds: "9", arms: "fixed baseline" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Install
+        run: |
+          pip install torch==2.2.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+      - name: Smoke test
+        run: python run.py --steps 3000 --seeds 0 --arms fixed --jobs 1 --out /tmp/smoke
+      - name: Train
+        timeout-minutes: 340
+        run: python run.py --steps "$STEPS" --seeds ${{ matrix.seeds }} --arms ${{ matrix.arms }} --jobs 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fixed-${{ matrix.id }}
+          path: experiments/sharing_comparison/runs/
+          retention-days: 90
+
+  analyze:
+    needs: train
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install "numpy<2" tensorboard
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 53055658180
+          github-token: ${{ github.token }}
+          pattern: seed-*
+          path: experiments/sharing_comparison/runs/
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fixed-*
+          path: experiments/sharing_comparison/runs/
+          merge-multiple: true
+      - name: Compare
+        run: |
+          {
+            echo "FIXED vs BASELINE"; python analyze.py "runs/overcooked_$STEPS" fixed baseline
+            echo; echo "FIXED vs FIRST SHARING"; python analyze.py "runs/overcooked_$STEPS" fixed shared
+            echo; echo "CURVES"; python curves.py "runs/overcooked_$STEPS"
+          } | tee result.txt
+          { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

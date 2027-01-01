@@ -1,4 +1,6 @@
-"""Run the sharing on/off comparison: same settings, several seeds each.
+"""Run the sharing comparison: same settings, several seeds each.
+
+Arms: baseline (no sharing), shared (as in April), fixed (corrected sharing).
 
     python run.py --steps 2000000 --seeds 0 1 2 3 4 --jobs 4
 
@@ -19,6 +21,8 @@ p = argparse.ArgumentParser()
 p.add_argument("--env", default="overcooked")
 p.add_argument("--steps", type=int, default=2_000_000)
 p.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
+p.add_argument("--arms", nargs="+", default=["shared", "baseline"],
+               choices=["shared", "baseline", "fixed"])
 p.add_argument("--jobs", type=int, default=2, help="runs at the same time")
 p.add_argument("--device", default="cpu")
 p.add_argument("--out", default="runs")
@@ -27,7 +31,7 @@ a = p.parse_args()
 out = Path(a.out).resolve() / f"{a.env}_{a.steps}"
 out.mkdir(parents=True, exist_ok=True)
 # Alternate arms so that stopping early still leaves matched pairs.
-todo = [(arm, s) for s in a.seeds for arm in ("shared", "baseline")]
+todo = [(arm, s) for s in a.seeds for arm in a.arms]
 todo = [(arm, s) for arm, s in todo if not (out / f"{arm}_s{s}" / "DONE").exists()]
 print(f"{len(todo)} runs to do in {out}", flush=True)
 
@@ -41,7 +45,8 @@ try:
             shutil.rmtree(out / name, ignore_errors=True)
             log = open(out / f"{name}.log", "w")
             cmd = [sys.executable, "coffeeshop/train.py", f"env={a.env}",
-                   f"trainer.social_enabled={'true' if arm == 'shared' else 'false'}",
+                   f"trainer.social_enabled={'false' if arm == 'baseline' else 'true'}",
+                   f"mediator.sharing_fixes={'true' if arm == 'fixed' else 'false'}",
                    f"trainer.seed={s}", f"trainer.total_steps={a.steps}",
                    f"trainer.device={a.device}", f"trainer.run_name={name}",
                    f"trainer.checkpoint_dir={out}",

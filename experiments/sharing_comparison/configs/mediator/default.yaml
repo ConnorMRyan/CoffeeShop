@@ -3,6 +3,11 @@ buffer_capacity: 10000
 gamma: 0.99
 epsilon_td: 0.05
 synergy_alpha: 0.3
+# Corrected sharing: the quality gate follows the critic, each transition is
+# pushed once, old memories expire, and memories are sampled by priority.
+# false reproduces the first test.
+sharing_fixes: false
+memory_max_age: 100000   # in pushed transitions; only used with sharing_fixes
 critic_lr: 5e-4
 critic_hidden: 1024
 tau: 5.0

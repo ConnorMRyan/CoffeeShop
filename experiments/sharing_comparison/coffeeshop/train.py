@@ -159,6 +159,8 @@ def main() -> None:
         tau_min=m_cfg.get("tau_min", 0.5),
         baseline_max_jump=m_cfg.get("baseline_max_jump", 2.0),
         target_tau=m_cfg.get("target_tau", 0.005),
+        sharing_fixes=m_cfg.get("sharing_fixes", False),
+        memory_max_age=m_cfg.get("memory_max_age", 100_000),
     )
     actors = make_actors(runner, mediator, cfg)
 
@@ -263,7 +265,8 @@ def main() -> None:
 
         if (t + 1) % t_cfg.update_interval == 0:
             # Meeting interval: push transitions across agents and aggregate TD errors
-            if not t_cfg.get("baseline", False):
+            # With sharing_fixes every transition has already been pushed once.
+            if not t_cfg.get("baseline", False) and not mediator.sharing_fixes:
                 # 1. Collect transitions from all agents
                 all_trans = []
                 for aid in actors:
