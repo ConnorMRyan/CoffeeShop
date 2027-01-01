@@ -37,11 +37,11 @@ PBT (Jaderberg et al., 2017) is the closest conceptual precedent to CoffeeShop's
 
 ### 2.4 Diversity in MARL
 
-Policy diversity maintenance via Jensen-Shannon divergence has been explored in Quality-Diversity (QD) RL methods (Pugh et al., 2016; Cully & Demiris, 2017) and in explicit diversity-regularized MARL (Pacchiano et al., 2020). CoffeeShop's diversity probe (Section 4.2) applies a similar principle at the mediator level, penalizing population collapse without requiring explicit behavioral descriptors.
+Quality-Diversity (QD) methods maintain populations of behaviorally distinct solutions (Pugh et al., 2016; Cully & Demiris, 2017), and in multi-agent coordination, TrajeDi trains diverse populations with a generalization of the Jensen-Shannon divergence between policies (Lupu et al., 2021). CoffeeShop's diversity probe (Section 5.2) applies a similar principle at the mediator level, penalizing population collapse without requiring explicit behavioral descriptors.
 
 ### 2.5 Social Learning in RL
 
-The term 'Social Reinforcement Learning' has been used in prior work (e.g., Böhmer et al., 2020; Ndousse et al., 2021) to describe settings where agents learn by observing peers. CoffeeShop builds on this theme but frames the interaction at the trajectory level rather than through direct behavioral imitation or communication channels.
+Social learning, learning by observing the behavior of other agents in the same environment, has been studied in multi-agent RL (Ndousse et al., 2021). CoffeeShop builds on this theme but frames the interaction at the trajectory level rather than through direct behavioral imitation or communication channels.
 
 ---
 
@@ -246,8 +246,6 @@ The first experiments give a mixed picture. Sharing can transfer a skill that ag
 
 Bengio, Y., Louradour, J., Collobert, R., & Weston, J. (2009). Curriculum learning. *ICML*.
 
-Böhmer, W., Kurin, V., & Whiteson, S. (2020). Deep coordination graphs. *ICML*.
-
 Brafman, R. I., & Tennenholtz, M. (2002). R-MAX: A general polynomial time algorithm for near-optimal reinforcement learning. *JMLR*, 3, 213–231.
 
 Cully, A., & Demiris, Y. (2017). Quality and diversity optimization: A unifying modular framework. *IEEE TEVC*.
@@ -260,9 +258,9 @@ Horgan, D., et al. (2018). Distributed prioritized experience replay (APEX). *IC
 
 Jaderberg, M., et al. (2017). Population based training of neural networks. *arXiv:1711.09846*.
 
-Ndousse, K., et al. (2021). Emergent social learning via multi-agent reinforcement learning. *ICML*.
+Lupu, A., Cui, B., Hu, H., & Foerster, J. (2021). Trajectory diversity for zero-shot coordination. *ICML*.
 
-Pacchiano, A., et al. (2020). On optimism in model-based reinforcement learning. *arXiv*.
+Ndousse, K., et al. (2021). Emergent social learning via multi-agent reinforcement learning. *ICML*.
 
 Pugh, J. K., Soros, L. B., & Stanley, K. O. (2016). Quality diversity: A new frontier for evolutionary computation. *Frontiers in Robotics and AI*.
 
