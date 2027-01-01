@@ -55,7 +55,7 @@ Following Schaul et al. (2015) and the APEX architecture, the Mediator maintains
 
 Two details of this design turned out to matter (Section 6.1). Ranking steps by surprise and taking the top K selects mostly the final, rewarded step of a success, not the actions that led to it. The toy-world implementation therefore rates each step by how much better the rest of the episode went than the critic expected,
 
-$$w_t = \max(0,\; G_t - V(s_t)),$$
+$$w_t = \max(0, G_t - V(s_t)),$$
 
 where $G_t$ is the discounted return from step t, and samples steps in proportion to this rating, discounted by age. Age also counts when evicting, because otherwise a buffer full of stale, once-surprising memories turns away fresh ones.
 
