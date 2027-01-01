@@ -2,3 +2,4 @@ name: crafter
 num_agents: 4
 length: 10000
 shared_reward: false
+parallel: true   # one process per agent

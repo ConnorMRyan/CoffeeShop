@@ -30,6 +30,7 @@ run:
   meeting_interval_warmup: 200000 # steps over which to linearly scale the interval
 
   openness: 0.2                   # how strongly agents copy shared experience, 0 to 1; scales agent.bc_lr
+  copy_from: everyone             # or self: the same extra updates, but each agent only from its own experience (a control)
   imitation_steps: 8              # steps of learning from shared experience per meeting
 
   checkpoint_interval: 50000      # save a checkpoint every N steps (rank-0 only)

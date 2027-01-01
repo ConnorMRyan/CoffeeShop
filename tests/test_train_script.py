@@ -1,4 +1,5 @@
 """Runs scripts/train.py for real, on every world whose package is installed."""
+import json
 import os
 import subprocess
 import sys
@@ -10,10 +11,10 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _train(cwd, steps, world="needle", every=128, extra=()):
+def _train(cwd, steps, world="needle", every=128, extra=(), path=()):
     args = [f"env={world}", "agent.hidden=32", "mediator.critic_hidden=32", f"run.steps={steps}", f"run.horizon={every}",
             f"run.meeting_interval={every}", "run.meeting_interval_warmup=0", "run.checkpoint_interval=256", *extra]
-    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join(map(str, [ROOT, *path]))}
     done = subprocess.run([sys.executable, str(ROOT / "scripts" / "train.py"), *args], cwd=cwd, env=env,
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
@@ -42,11 +43,42 @@ def test_training_starts_with_the_committed_settings(tmp_path, world, package):
     assert "Training complete" in _train(tmp_path, 32, world, every=16)
 
 
+def test_crafter_records_finished_episodes_and_resumes(tmp_path):
+    pytest.importorskip("crafter")
+    extra = ["env.length=20", "env.num_agents=2"]
+    _train(tmp_path, 256, "crafter", extra=extra)
+    run = tmp_path / "checkpoints" / "default_run"
+    rows = [json.loads(line) for line in (run / "episodes.jsonl").read_text().splitlines()]
+    assert len(rows) >= 2 * (256 // 20)
+    assert all(row["length"] <= 20 and isinstance(row["achievements"], list) for row in rows)
+    saved = torch.load(run / "checkpoint_256.pt", weights_only=False)
+    assert saved["agents"]["agent_0"]["model"]["actor.net.0.net.1.weight"].shape[1] == 3  # it sees images
+    assert "crafter_score" in _train(tmp_path, 300, "crafter", extra=extra)
+    steps = [json.loads(line)["step"] for line in (run / "episodes.jsonl").read_text().splitlines()]
+    assert steps == sorted(steps) and max(steps) > 256
+
+
 def test_copying_rate_is_set_by_openness_times_bc_lr(tmp_path):
     _train(tmp_path, 256, extra=["agent.bc_lr=0.01", "run.openness=0.5"])
     ckpt = torch.load(tmp_path / "checkpoints" / "default_run" / "checkpoint_256.pt", weights_only=False)
     for saved in ckpt["agents"].values():
         assert saved["bc_optimizer"]["param_groups"][0]["lr"] == pytest.approx(0.005)
+
+
+def test_copying_only_from_yourself(tmp_path):
+    # Record whose steps each agent copies, from inside the training process
+    (tmp_path / "sitecustomize.py").write_text(
+        "from core_marl.experience_buffer import SharedExperienceBuffer as B\n"
+        "sample = B.sample\n"
+        "def spy(self, *a, source=None, **k):\n"
+        "    out = sample(self, *a, source=source, **k)\n"
+        "    print('COPIED', source, sorted({x for o in out.observations for x in o}), flush=True)\n"
+        "    return out\n"
+        "B.sample = spy\n")
+    printed = _train(tmp_path, 256, extra=["run.copy_from=self"], path=[tmp_path])
+    copied = [line.split(" ", 2)[1:] for line in printed.splitlines() if line.startswith("COPIED")]
+    assert {source for source, _ in copied} == {f"agent_{i}" for i in range(4)}
+    assert all(owners in ("[]", f"['{source}']") for source, owners in copied)
 
 
 def test_training_and_resuming_with_earned_trust(tmp_path):

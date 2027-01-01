@@ -29,7 +29,8 @@ dependencies = [
 
 [project.optional-dependencies]
 overcooked = ["overcooked-ai>=1.1.0", "pygame>=2.5.0"]
-crafter = ["crafter>=1.8.0"]
+# numba isn't imported here: with it, Crafter's noise library builds worlds about 16 times faster
+crafter = ["crafter>=1.8.0", "numba>=0.61"]
 # nle requires Python <=3.11 and OS-level build deps (cmake, gcc).
 # Install manually: pip install nle>=0.9.1
 nethack = ["nle>=0.9.1"]
