@@ -64,7 +64,7 @@ pytest tests/
 
 Key tests:
 - `tests/test_invariants.py` — property-based buffer integrity tests (Hypothesis)
-- `tests/test_experience_buffer.py` — experience collection and sampling logic
+- `tests/test_sharing_plumbing.py` — collecting, rating and sampling shared experience
 
 ---
 

@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Unified test script to verify all CoffeeShop environment pipelines."""
 
-import sys
-import os
 import pytest
 
 import importlib
@@ -54,7 +52,7 @@ def test_environment(env_name: str, module_path: str, class_name: str, kwargs: d
         assert isinstance(terminated, dict), "Step Failed: terminated must be a dict"
         print(f"✅ Step passed: Returned valid dictionaries. Sample rewards: {rewards}")
 
-    except Exception as e:
+    except Exception:
         print(f"❌ Test Failed for {env_name}!")
         traceback.print_exc()
 

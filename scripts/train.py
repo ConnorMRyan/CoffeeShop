@@ -9,7 +9,7 @@ import hydra
 import numpy as np
 import torch
 import torch.distributed as dist
-from omegaconf import DictConfig, OmegaConf
+from omegaconf import DictConfig
 
 # Find the repo's own packages when run as a file, without installing the project
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -114,9 +114,6 @@ def make_agent(name: str, obs_space=None, act_space=None, distributed: bool = Fa
         # None gradients and crashes. Instead we sync parameters manually after
         # each PPO update via dist.all_reduce (see train loop).
         return PPOAgent(obs_space, act_space, config=config, obs_dim=obs_dim)
-    if name == "sac":
-        from agents.sac import SACAgent
-        return SACAgent(obs_space, act_space)
     raise ValueError(f"Unknown agent name: {name}")
 
 

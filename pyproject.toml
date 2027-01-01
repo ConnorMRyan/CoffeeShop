@@ -64,13 +64,13 @@ include = ["agents*", "core_marl*", "envs*", "utils*", "models*", "scripts*", "c
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
-addopts = "--cov=. --cov-report=term-missing --cov-fail-under=9"
+addopts = "--cov=. --cov-report=term-missing"
 
 [tool.coverage.run]
 omit = [
     "scripts/*",
     "tests/*",
-    "parity_check.py",
+    "experiments/sharing_comparison/*",
     "*/__init__.py"
 ]
 

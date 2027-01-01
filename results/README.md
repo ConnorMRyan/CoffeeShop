@@ -1,6 +1,6 @@
 # CoffeeShop — Experiment Results
 
-All runs use the configs in `configs/experiments/`. Metrics are episode reward
+Metrics are episode reward
 (mean over last 100 episodes) unless otherwise noted.
 
 ## Two routes (toy world)
@@ -24,16 +24,16 @@ Should each agent check shared moves against its own experience? See [picking_ad
 
 ## Crafter
 
-| Run | Config | Seed | Steps | Mean Reward | Notes |
+| Run | Settings | Seed | Steps | Mean Reward | Notes |
 |-----|--------|------|-------|-------------|-------|
-| VanillaCrafter | `baseline_vanilla_ppo_crafter.yaml` | 0 | 1M | TODO | Baseline |
-| CoffeeShop_Crafter | `coffeeshop_crafter_comparison.yaml` | 0 | 1M | TODO | Social enabled |
+| VanillaCrafter | `env=crafter run.openness=0` | 0 | 1M | TODO | Baseline |
+| CoffeeShop_Crafter | `env=crafter` | 0 | 1M | TODO | Social enabled |
 
 ## Overcooked — cramped_room
 
-| Run | Config | Seed | Steps | Mean Reward | Notes |
+| Run | Settings | Seed | Steps | Mean Reward | Notes |
 |-----|--------|------|-------|-------------|-------|
-| CoffeeShop_Overcooked_Cramped | `coffeeshop_overcooked_cramped.yaml` | 42 | 2M | TODO | Social enabled |
+| CoffeeShop_Overcooked_Cramped | `env=overcooked` | 42 | 2M | TODO | Social enabled |
 
 ## Notes
 
