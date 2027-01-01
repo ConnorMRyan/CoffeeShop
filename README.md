@@ -94,8 +94,6 @@ To add an environment, subclass `SocialEnvWrapper` in `envs/base.py` and add it 
 
 - There are no scored Crafter or NetHack results. NetHack has a single agent, so sharing does nothing there.
 - Learned openness, where agents set their own, isn't part of training yet. In toy mazes it protects against bad agents that turn up late, but otherwise a fixed setting does as well or better. [Results](results/learned_openness.md)
-- The SAC agent, the AIsaac environment and `scripts/evaluate.py` are placeholders.
-- Learned openness, where agents set their own, can only fall so far. It's off by default.
 - The AIsaac environment is a placeholder.
 
 ## Test it
