@@ -21,6 +21,10 @@ Can one bad agent take over the sharing, and do the defences help? See [poison_t
 
 Should each agent check shared moves against its own experience? See [picking_advice.md](picking_advice.md).
 
+## Learned openness
+
+Does learning how open to be beat a fixed setting, as the paper claims? See [openness.md](openness.md).
+
 ## Crafter
 
 | Run | Config | Seed | Steps | Mean Reward | Notes |
