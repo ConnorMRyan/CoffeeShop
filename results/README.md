@@ -6,10 +6,15 @@ All runs use the configs in `configs/experiments/`. Metrics are episode reward
 ## Two routes (toy world)
 
 Does sharing get confused by two equally good solutions? See [two_routes.md](two_routes.md).
+How to keep both solutions alive once agents learn from reward: [strategies.md](strategies.md).
 
 ## Sharing sanity checks
 
 Does the sharing path work, before spending GPU time on it? See [sharing_checks.md](sharing_checks.md).
+
+## Poison test
+
+Can one bad agent take over the sharing, and do the defences help? See [poison_test.md](poison_test.md).
 
 ## Crafter
 

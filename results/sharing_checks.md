@@ -28,7 +28,8 @@ imitation steps per meeting:
   the last meeting was a correct one.
 - **Openness.** It now sets the size of the imitation step, through an optimizer of its
   own. At 0 nothing moves. Lower openness is slower, not stuck: with 30,720 steps, 0.2
-  reached 99% on both of 2 seeds. The default of 0.1 reached 33% on one and 0% on the other.
+  reached 99% on both of 2 seeds. 0.1 reached 33% on one and 0% on the other, so the
+  default is now 0.2.
 - **Eviction.** A full buffer now drops the memory worth least today, age included.
 - **Separate networks.** `scripts/train.py` gives each agent its own network. Older
   checkpoints still load: every agent starts from the saved one.
@@ -38,7 +39,8 @@ imitation steps per meeting:
 Still open:
 
 - **Poison.** A saboteur's claimed reward of 5 beats the real reward of 1, so nearly all
-  imitated moves are bad. That needs the reward filter and gossip dampener.
+  imitated moves are bad. The reward filter and gossip dampener have since been built and
+  don't stop it: see [poison_test.md](poison_test.md).
 - **Learned openness** can still only fall. It needs a rule for when to rise, such as the
   uncertainty rule in `COFFEESHOP.MD`. It is off by default.
 - **Before the first success,** small errors in the critic's estimates still get shared
@@ -61,7 +63,7 @@ The rest of this page is the first round, which describes the code before the fi
 | Teacher and student: imitation loss falls steadily | **Fail** (passes with random picking) |
 | No NaN or runaway values when mixed with PPO | Pass, in all 108 runs |
 | Poison drags down sharing | Confirmed |
-| Filtering or dampening limits the poison | Not run: neither exists in the code yet |
+| Filtering or dampening limits the poison | Not run in this round: see [poison_test.md](poison_test.md) |
 
 The unit checks are in `tests/test_sharing_plumbing.py`. Only learned openness still
 fails there, marked as an expected failure.

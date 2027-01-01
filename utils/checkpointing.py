@@ -96,18 +96,18 @@ class Checkpointer:
             blobs = sorted(bucket.list_blobs(prefix=prefix), key=lambda b: b.name)
             if not blobs:
                 return None
-            # Filenames are checkpoint_<step>.pt — lexicographic sort is correct
-            # because step numbers are zero-padded... actually they're not, so we
-            # parse them to be safe.
-            def _step(blob) -> int:
-                try:
-                    return int(Path(blob.name).stem.split("_")[-1])
-                except ValueError:
-                    return -1
-            return Path(max(blobs, key=_step).name).name
+            return max((Path(b.name).name for b in blobs), key=self._step)
         except Exception as exc:  # pragma: no cover
             print(f"[Checkpointer] GCS listing failed (non-fatal): {exc}")
             return None
+
+    @staticmethod
+    def _step(filename: str) -> int:
+        """The step in ``checkpoint_<step>.pt``. Steps aren't zero-padded, so names don't sort in order."""
+        try:
+            return int(Path(filename).stem.split("_")[-1])
+        except ValueError:
+            return -1
 
     # ── Public API ────────────────────────────────────────────────────────────
 
@@ -161,9 +161,9 @@ class Checkpointer:
         """
         p = Path(self.dirpath)
         if p.exists():
-            pts = sorted(p.glob("checkpoint_*.pt"))
-            if pts:
-                return pts[-1].name
+            names = [f.name for f in p.glob("checkpoint_*.pt")]
+            if names:
+                return max(names, key=self._step)
 
         # Nothing local — try GCS
         gcs_fname = self._latest_gcs_filename()

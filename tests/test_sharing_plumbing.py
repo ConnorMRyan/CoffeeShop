@@ -138,7 +138,7 @@ def test_whole_way_to_a_success_is_rated_and_failures_are_not():
         end = t == 2
         add_row(batch, both, {"agent_0": 1, "agent_1": 2}, {"agent_0": float(end), "agent_1": 0.0},
                 {"agent_0": end, "agent_1": end}, both)
-    steps, ratings, _ = _mediator(env, value=0.5).rate_experience(batch)
+    steps, ratings, _, _ = _mediator(env, value=0.5).rate_experience(batch)
     rated = [(list(a.items())[0], r) for a, r in zip(steps.actions, ratings)]
     assert [r for (aid, _), r in rated if aid == "agent_0"] == pytest.approx([0.31, 0.4, 0.5])
     assert [r for (aid, _), r in rated if aid == "agent_1"] == [0, 0, 0]
@@ -150,7 +150,7 @@ def test_time_limit_falls_back_on_the_critic():
     obs, batch = {"agent_0": np.zeros(env.obs_dim, dtype=np.float32)}, ExperienceBatch()
     add_row(batch, obs, {"agent_0": 1}, {"agent_0": 1.0}, {"agent_0": False}, obs)
     batch.truncated[0]["agent_0"] = True
-    _, ratings, _ = _mediator(env, value=0.5).rate_experience(batch)
+    _, ratings, _, _ = _mediator(env, value=0.5).rate_experience(batch)
     assert ratings == pytest.approx([1 + 0.9 * 0.5 - 0.5])
 
 

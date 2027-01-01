@@ -9,7 +9,7 @@ import torch
 class SocialActorConfig:
     """Configuration for a PPOActor."""
     id: str
-    omega_init: float = 0.1
+    omega_init: float = 0.2
     omega_learnable: bool = False
 
 class SocialActor:
@@ -59,11 +59,11 @@ class SocialActor:
             return loss
         return torch.tensor(0.0, device=obs_batch.device)
 
-    def imitate(self, obs_batch: torch.Tensor, act_batch: torch.Tensor) -> float:
+    def imitate(self, obs_batch: torch.Tensor, act_batch: torch.Tensor, gossip: float = 1.0) -> float:
         """Take one imitation step whose size is proportional to openness.
 
         Openness sets the step size rather than only the loss, because Adam
-        rescales gradients and would cancel a factor on the loss.
+        rescales gradients and would cancel a factor on the loss. ``gossip`` is the mediator's dampening.
         """
         opt = getattr(self.agent, "bc_optimizer", None)
         if opt is None:
@@ -72,7 +72,7 @@ class SocialActor:
         loss = self.incorporate_shared_experience(obs_batch, act_batch)
         loss.backward()
         for group in opt.param_groups:
-            group["lr"] = self.agent.config.bc_lr * self.get_omega()
+            group["lr"] = self.agent.config.bc_lr * self.get_omega() * gossip
         opt.step()
         if self.config.omega_learnable:
             self.optimizer.step()

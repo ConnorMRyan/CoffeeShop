@@ -84,7 +84,7 @@ def run(scenario: str, pick: str, omega: float, seed: int, steps: int, clone_ste
 
     def share(batch: ExperienceBatch, t: int) -> None:
         if pick == "better":
-            steps_, ratings, _ = mediator.rate_experience(batch)
+            steps_, ratings, _, _ = mediator.rate_experience(batch)
             shared.add(ratings, t, steps_)
             return
         td, _ = mediator.evaluate_and_prioritize(batch)

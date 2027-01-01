@@ -9,6 +9,7 @@ from utils import get_logger, Metrics
 from utils.checkpointing import Checkpointer
 from core_marl import CoffeeShopMediator, SocialActor, SocialActorConfig, ExperienceBuffer, SharedExperienceBuffer
 from core_marl.mediator import MediatorConfig
+from core_marl.trust import EarnedTrust
 from envs import SocialEnvWrapper
 import numpy as np
 import torch
@@ -123,9 +124,8 @@ def main(cfg: DictConfig) -> None:
     base_seed = cfg.run.get("seed", 42)
     env_seed = base_seed + rank
     
-    env_params = {}
-    if cfg.env.name == "overcooked":
-        env_params.update(dict(cfg.env.params))
+    # Everything in conf/env/<name>.yaml goes to the environment, except these two
+    env_params = {k: v for k, v in cfg.env.items() if k not in ("name", "shared_reward")}
 
     env = make_env(cfg.env.name, env_params, seed=env_seed)
 
@@ -134,8 +134,12 @@ def main(cfg: DictConfig) -> None:
         hidden_size=cfg.mediator.critic_hidden,
         learning_rate=cfg.mediator.critic_lr,
         gamma=cfg.mediator.gamma,
+        shared_reward=cfg.env.get("shared_reward", True),
+        baseline_filter=cfg.mediator.get("baseline_filter", True),
+        gossip_dampener=cfg.mediator.get("gossip_dampener", False),
     )
     mediator = CoffeeShopMediator(env, config=mediator_cfg)
+    trust = EarnedTrust() if cfg.mediator.get("earned_trust", False) else None
 
     # 2. Build one agent, with its own network, per agent ID
     # Pass obs_dim explicitly so Dict obs spaces (e.g. NLE) use the wrapper's
@@ -152,7 +156,7 @@ def main(cfg: DictConfig) -> None:
     
     # Wrap in SocialActors
     actors = {
-        aid: SocialActor(agent, SocialActorConfig(id=aid, omega_init=0.1, omega_learnable=False))
+        aid: SocialActor(agent, SocialActorConfig(id=aid, omega_init=cfg.run.get("openness", 0.2), omega_learnable=False))
         for aid, agent in agents.items()
     }
     
@@ -188,6 +192,10 @@ def main(cfg: DictConfig) -> None:
                 agent.bc_optimizer.load_state_dict(saved["bc_optimizer"])
         mediator.critic.load_state_dict(ckpt["mediator_critic"])
         mediator.optimizer.load_state_dict(ckpt["mediator_optimizer"])
+        if "mediator_stats" in ckpt:
+            mediator.load_stats_state(ckpt["mediator_stats"])
+        if trust and ckpt.get("trust"):
+            trust.load_state_dict(ckpt["trust"])
         resume_step = int(ckpt["step"])
         log.info({"msg": f"Resumed at step {resume_step}"})
 
@@ -228,6 +236,9 @@ def main(cfg: DictConfig) -> None:
 
         # 2. Env step
         next_obs, rewards, terminated, truncated, infos = mediator.step(env_actions)
+        if any(terminated.values()) or any(truncated.values()):
+            # Everyone is reset below, so this is the last step of every agent's episode
+            truncated = {aid: truncated[aid] or not terminated[aid] for aid in truncated}
 
         # 3. Store local transitions for PPO AND for social sharing
         local_buffer.add(obs, env_actions, rewards, terminated, truncated, next_obs, infos)
@@ -261,21 +272,30 @@ def main(cfg: DictConfig) -> None:
             batch_to_share = local_buffer.export()
             local_buffer.clear()
 
-            steps, ratings, critic_loss = mediator.rate_experience(batch_to_share)
-            metrics.update({"mediator_critic_loss": critic_loss})
-            shared_buffer.add(ratings, timestamp=t, batch=steps)
+            steps, ratings, outcomes, critic_loss = mediator.rate_experience(batch_to_share)
+            gossip = mediator.gossip_factor()
+            metrics.update({"mediator_critic_loss": critic_loss, "gossip_factor": gossip})
+            shared_buffer.add(ratings, timestamp=t, batch=steps, outcomes=outcomes)
+
+            # With earned trust, each agent copies one teacher at a time, or nobody
+            teachers = {aid: trust.teacher(aid, mediator.averages()) for aid in actors} if trust else {}
+            if trust:
+                metrics.update({f"{aid}_trust": value for aid, value in trust.trust.items()})
 
             for _ in range(cfg.run.get("imitation_steps", 8)):
-                picked = shared_buffer.sample(n=32)
-                if not picked.observations:
-                    break  # nothing went better than expected yet
-                flat_obs = np.stack([o for row in picked.observations for o in row.values()])
-                flat_acts = np.stack([a for row in picked.actions for a in row.values()])
                 for aid, actor in actors.items():
+                    if trust and teachers[aid] is None:
+                        continue
+                    picked = shared_buffer.sample(n=32, min_outcome=mediator.baseline(aid), source=teachers.get(aid))
+                    if not picked.observations:
+                        continue  # nothing shared is worth this agent copying yet
+                    flat_obs = np.stack([o for row in picked.observations for o in row.values()])
+                    flat_acts = np.stack([a for row in picked.actions for a in row.values()])
                     device = actor.agent.device
                     loss = actor.imitate(
                         torch.as_tensor(flat_obs, dtype=torch.float32, device=device),
                         torch.as_tensor(flat_acts, dtype=torch.long, device=device),
+                        gossip=gossip,
                     )
                     metrics.update({f"{aid}_bc_loss": loss, f"{aid}_omega": actor.get_omega()})
 
@@ -304,6 +324,8 @@ def main(cfg: DictConfig) -> None:
                     },
                     "mediator_critic":   mediator.critic,
                     "mediator_optimizer": mediator.optimizer,
+                    "mediator_stats":    mediator.stats_state(),
+                    "trust":             trust.state_dict() if trust else None,
                     "step":              t + 1,
                     "rng_torch":         torch.get_rng_state(),
                     "rng_numpy":         np.random.get_state(),

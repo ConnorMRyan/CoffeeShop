@@ -55,6 +55,7 @@ class PrioritizedMemory:
     data: Tuple[Any, ...]
     
     rank: float  # log of the decayed priority, on a scale shared by all ages
+    outcome: float = math.inf  # reward of the whole episode this step came from
 
     def __lt__(self, other):
         # We want a min-heap to efficiently discard the lowest ranks during add
@@ -80,8 +81,12 @@ class SharedExperienceBuffer:
             return -math.inf
         return math.log(priority) - timestamp * math.log(self.gamma_time)
 
-    def add(self, priorities: List[float], timestamp: int, batch: ExperienceBatch) -> None:
-        """Add a batch of experiences with pre-computed priorities."""
+    def add(self, priorities: List[float], timestamp: int, batch: ExperienceBatch,
+            outcomes: List[float] | None = None) -> None:
+        """Add a batch of experiences with pre-computed priorities.
+
+        ``outcomes`` holds the episode reward behind each one, for filtering in ``sample``.
+        """
         for t, priority in enumerate(priorities):
             # Extract individual transition
             transition = (
@@ -93,7 +98,8 @@ class SharedExperienceBuffer:
                 batch.next_observations[t],
                 batch.infos[t] if batch.infos else {}
             )
-            item = PrioritizedMemory(priority, timestamp, transition, self._rank(priority, timestamp))
+            item = PrioritizedMemory(priority, timestamp, transition, self._rank(priority, timestamp),
+                                     math.inf if outcomes is None else outcomes[t])
             
             if len(self._storage) < self.capacity:
                 heapq.heappush(self._storage, item)
@@ -116,13 +122,20 @@ class SharedExperienceBuffer:
 
         return self._to_batch(heapq.nlargest(n, self._storage, key=effective_priority))
 
-    def sample(self, n: int = 32) -> ExperienceBatch:
+    def sample(self, n: int = 32, min_outcome: float = -math.inf,
+               source: str | None = None) -> ExperienceBatch:
         """Draw ``n`` memories at random, in proportion to their decayed priority.
+
+        Memories from episodes that earned less than ``min_outcome`` are left out,
+        and so is everyone but ``source`` if it is given.
 
         Memories with no priority are never drawn, so the batch is empty when
         nothing in the buffer is worth sharing.
         """
-        ranks = np.array([m.rank for m in self._storage])
+        ranks = np.array([
+            m.rank if m.outcome >= min_outcome and (source is None or source in m.data[0]) else -math.inf
+            for m in self._storage
+        ])
         if not np.isfinite(ranks).any():
             return ExperienceBatch()
         weights = np.exp(ranks - ranks.max())
