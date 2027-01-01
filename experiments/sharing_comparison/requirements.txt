@@ -1,0 +1,13 @@
+torch>=2.2,<3
+numpy>=1.26,<2
+scipy
+omegaconf>=2.3
+overcooked-ai>=1.1.0
+gymnasium
+pygame
+tensorboard
+polars
+rich
+loguru
+tqdm
+pytest

@@ -1,0 +1,8 @@
+# Overcooked Env Config
+name: overcooked
+params:
+  layout_name: cramped_room
+  horizon: 400
+  reward_shaping_factor: 1.0
+  inactivity_penalty_magnitude: 0.01
+  inactivity_steps: 3
