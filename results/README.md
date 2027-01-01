@@ -11,6 +11,7 @@ How to keep both solutions alive once agents learn from reward: [strategies.md](
 ## Sharing sanity checks
 
 Does the sharing path work, before spending GPU time on it? See [sharing_checks.md](sharing_checks.md).
+Which of the fixes mattered, switched on one at a time: [fix_ablation.md](fix_ablation.md).
 
 ## Poison test
 

@@ -8,6 +8,9 @@ fixes below, they go from 0% to 98% in a maze they can't solve by chance. One ba
 agent can still take over what everyone learns, so treat that as open before any run
 where agents may share misleading rewards.
 
+Later runs switched each fix on and off: the new picking rule does all the work in this maze.
+See [fix_ablation.md](fix_ablation.md).
+
 ## After the fixes
 
 Chance of a blind agent reaching the exit after 10,240 steps, mean of 3 seeds, with 8
