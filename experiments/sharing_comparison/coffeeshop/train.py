@@ -160,6 +160,7 @@ def main() -> None:
         baseline_max_jump=m_cfg.get("baseline_max_jump", 2.0),
         target_tau=m_cfg.get("target_tau", 0.005),
         sharing_fixes=m_cfg.get("sharing_fixes", False),
+        sharing_paths=m_cfg.get("sharing_paths", False),
         memory_max_age=m_cfg.get("memory_max_age", 100_000),
     )
     actors = make_actors(runner, mediator, cfg)
@@ -311,6 +312,10 @@ def main() -> None:
                     # 5. Push aggregated batch to mediator
                     mediator.push_scored_batch(batch_to_share)
 
+            if not t_cfg.get("baseline", False) and mediator.paths is not None:
+                for aid, actor in actors.items():
+                    actor.share_rollout(last_obs_snapshot[aid], t)
+
             for aid, actor in actors.items():
                 # End of rollout: fetch V(last_obs) for bootstrapping
                 if trunc[aid]:
@@ -321,6 +326,8 @@ def main() -> None:
                 # update() now uses buffer._last_val for bootstrapping
                 m = actor.update(last_obs=last_obs_snapshot[aid].to(t_cfg.device))
                 actor.buffer.clear()
+                if not actor.vanilla and mediator.paths is not None:
+                    m.update(actor.imitate(t))
                 for k, v in m.items(): ppo_metrics[f"{k}/{aid}"].append(v)
 
         if not t_cfg.get("baseline", False):

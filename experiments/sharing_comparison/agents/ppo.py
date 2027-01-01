@@ -11,6 +11,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.distributions import Categorical
 
+from core_marl.paths import worth_copying
 from core_marl.memory import Transition, ScoredMemory
 from core_marl.mediator import CoffeeShopMediator
 from models.common import NatureCNN
@@ -334,6 +335,12 @@ class PPOAgent:
         )
         self.optimizer = torch.optim.Adam(opt_params, lr=lr, eps=1e-5)
 
+        # Imitation of shared paths has its own optimizer: with a shared Adam,
+        # the two kinds of update disturb each other's running averages.
+        self.bc_lr = 1e-3
+        self.bc_params = [*self.model.trunk.parameters(), *self.model.actor_head.parameters()]
+        self.bc_optimizer = torch.optim.Adam(self.bc_params, lr=self.bc_lr)
+
         self.mediator      = mediator
         self.buffer        = RolloutBuffer()
         self._step_count   = 0
@@ -444,7 +451,7 @@ class PPOAgent:
         peer_memories  = []
         critic_quality = 1.0
         if not self.vanilla:
-            if self._update_count % self.pull_every == 0:
+            if self.mediator.paths is None and self._update_count % self.pull_every == 0:
                 peer_memories = self.mediator.broadcast(self.agent_id, self.openness.value)
             
             # Using mediator's gossip factor as a proxy for Q if we want local sensitivity.
@@ -519,6 +526,36 @@ class PPOAgent:
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
+
+    def share_rollout(self, last_obs: torch.Tensor, now: int) -> None:
+        """Rate the current rollout and hand it to the mediator."""
+        obs, actions, _, values, rewards, _, dones, truncateds = self.buffer.get()
+        if not len(rewards):
+            return
+        with torch.no_grad():
+            last_value = self.model(last_obs.to(self.device).unsqueeze(0))[1].item()
+        worth = worth_copying(rewards, values, dones, truncateds, last_value, self.gamma)
+        self.mediator.paths.add(id(self), obs, actions, worth, now)
+
+    def imitate(self, now: int, steps: int = 8, n: int = 32) -> dict:
+        """Copy other agents' best steps, with a step size set by openness."""
+        # No sabbaticals here: they last 500 logging intervals (500k steps), which
+        # would keep one of the four agents from sharing for the whole run.
+        openness = self.openness.value
+        losses = []
+        for _ in range(steps if openness > 0 else 0):
+            batch = self.mediator.paths.sample(id(self), now, n, self.mediator._rng)
+            if batch is None:
+                break
+            obs, actions = (x.to(self.device) for x in batch)
+            loss = F.cross_entropy(self.model(obs)[0], actions.long())
+            self.bc_optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            for group in self.bc_optimizer.param_groups:
+                group["lr"] = self.bc_lr * openness
+            self.bc_optimizer.step()
+            losses.append(loss.item())
+        return {"path_loss": float(np.mean(losses))} if losses else {}
 
     def _behavior_cloning_loss(self, peer_memories: List[ScoredMemory]) -> torch.Tensor:
         if not peer_memories:

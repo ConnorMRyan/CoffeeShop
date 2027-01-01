@@ -1,6 +1,7 @@
 """Run the sharing comparison: same settings, several seeds each.
 
-Arms: baseline (no sharing), shared (as in April), fixed (corrected sharing).
+Arms: baseline (no sharing), shared (as in April), fixed (corrected sharing),
+paths (shares the whole way to a success).
 
     python run.py --steps 2000000 --seeds 0 1 2 3 4 --jobs 4
 
@@ -22,7 +23,7 @@ p.add_argument("--env", default="overcooked")
 p.add_argument("--steps", type=int, default=2_000_000)
 p.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2, 3, 4])
 p.add_argument("--arms", nargs="+", default=["shared", "baseline"],
-               choices=["shared", "baseline", "fixed"])
+               choices=["shared", "baseline", "fixed", "paths"])
 p.add_argument("--jobs", type=int, default=2, help="runs at the same time")
 p.add_argument("--device", default="cpu")
 p.add_argument("--out", default="runs")
@@ -46,7 +47,8 @@ try:
             log = open(out / f"{name}.log", "w")
             cmd = [sys.executable, "coffeeshop/train.py", f"env={a.env}",
                    f"trainer.social_enabled={'false' if arm == 'baseline' else 'true'}",
-                   f"mediator.sharing_fixes={'true' if arm == 'fixed' else 'false'}",
+                   f"mediator.sharing_fixes={'true' if arm in ('fixed', 'paths') else 'false'}",
+                   f"mediator.sharing_paths={'true' if arm == 'paths' else 'false'}",
                    f"trainer.seed={s}", f"trainer.total_steps={a.steps}",
                    f"trainer.device={a.device}", f"trainer.run_name={name}",
                    f"trainer.checkpoint_dir={out}",

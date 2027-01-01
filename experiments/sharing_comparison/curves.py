@@ -25,7 +25,7 @@ for d in sorted(p.parent for p in Path(sys.argv[1]).glob("*/DONE")):
     edges = np.linspace(0, x.max(), 9)
     curve = [y[(x > a) & (x <= b)].mean() * n_cook for a, b in zip(edges, edges[1:])]
     print(f"{d.name:12} envs={n_env} last={x.max()} score by eighth:", np.round(curve, 1))
-    for name in ("bc_loss", "omega", "critic_quality"):
+    for name in ("bc_loss", "path_loss", "omega", "critic_quality"):
         sx, sy = series(name)
         if len(sy):
             half = sx > sx.max() / 2

@@ -1,7 +1,9 @@
-"""Compare two arms: python analyze.py runs/overcooked_2000000 [fixed baseline]
+"""Compare two arms: python analyze.py runs/overcooked_2000000 [fixed baseline [ep_return_env]]
 
 Score = soup-delivery reward per episode for a kitchen (both cooks added,
 averaged over the two environments), read from the TensorBoard logs.
+ep_return_env instead scores everything the agents are trained on, including
+partial credit for steps such as filling a pot.
 """
 import itertools
 import re
@@ -13,11 +15,12 @@ from tensorboard.backend.event_processing.event_accumulator import EventAccumula
 
 root = Path(sys.argv[1])
 arm_a, arm_b = sys.argv[2:4] or ("shared", "baseline")
+tag = sys.argv[4] if len(sys.argv) > 4 else "ep_return_social"
 runs = {}
 for done in sorted(root.glob("*/DONE")):
     ea = EventAccumulator(str(done.parent / "tb"), size_guidance={"scalars": 0})
     ea.Reload()
-    tags = [t for t in ea.Tags()["scalars"] if t.startswith("ep_return_social/")]
+    tags = [t for t in ea.Tags()["scalars"] if t.startswith(tag + "/")]
     n_envs = len({re.search(r"env\d+", t)[0] for t in tags})
     total = {}
     for t in tags:

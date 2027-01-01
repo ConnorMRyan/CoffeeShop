@@ -13,6 +13,8 @@ import numpy as np
 import torch
 import torch.nn as nn
 import threading
+
+from core_marl.paths import PathBuffer
 from core_marl.memory import Transition, ScoredMemory, PrioritizedBuffer
 from models.common import NatureCNN
 
@@ -101,9 +103,11 @@ class CoffeeShopMediator:
             baseline_max_jump:   float = 2.0,
             target_tau:          float = 0.005,
             sharing_fixes:       bool  = False,
+            sharing_paths:       bool  = False,
             memory_max_age:      int   = 100_000,
     ):
         self.sharing_fixes = sharing_fixes
+        self.paths = PathBuffer() if sharing_paths else None
         # Critic loss divided by the variance of its targets: 0 is a perfect
         # critic, 1 is no better than predicting the mean.
         self.relative_critic_loss = 1.0

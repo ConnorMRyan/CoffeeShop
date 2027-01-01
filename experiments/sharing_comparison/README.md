@@ -48,3 +48,24 @@ against `baseline`, seeds 0 to 9. Baseline seeds 0 to 4 come from the first test
 python run.py --arms fixed baseline --seeds 0 1 2 3 4 5 6 7 8 9 --jobs 4
 python analyze.py runs/overcooked_2000000 fixed baseline
 ```
+
+## Third test: a harder kitchen, and sharing whole routes
+
+[PR 20](https://github.com/ConnorMRyan/CoffeeShop/pull/20) found that sharing copied only the final, rewarded step of a success. The
+`fixed` arm has the same problem: in a 10k-step check on `cramped_room`, 81% of
+the steps copied in the second half were themselves rewarded.
+
+The `paths` arm (`mediator.sharing_paths=true`) follows PR 20's approach. Steps
+are rated by how much better things went from there on than the sender
+expected, and imitation has its own optimizer, with openness setting its step
+size. Unlike PR 20, it uses the sender's own value estimate and a learned
+openness. Sabbaticals are off in this arm, because each one lasts 500k steps.
+
+Chosen before the runs:
+
+- Kitchens: `forced_cooperation` (`baseline`, `fixed`, `paths`) and
+  `cramped_room` (`paths`; the other arms are reused from the earlier tests).
+- Seeds 0 to 9, 2M steps, other settings unchanged.
+- Main measure: whole-run soup score, each sharing arm against `baseline`.
+- `forced_cooperation` may have few deliveries, so the training return
+  (`ep_return_env`, which includes partial credit) is the second measure there.

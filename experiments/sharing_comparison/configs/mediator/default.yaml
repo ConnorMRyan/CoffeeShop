@@ -7,6 +7,9 @@ synergy_alpha: 0.3
 # pushed once, old memories expire, and memories are sampled by priority.
 # false reproduces the first test.
 sharing_fixes: false
+# Share the whole way to a success instead of single rewarded steps. Needs
+# sharing_fixes. See core_marl/paths.py.
+sharing_paths: false
 memory_max_age: 100000   # in pushed transitions; only used with sharing_fixes
 critic_lr: 5e-4
 critic_hidden: 1024

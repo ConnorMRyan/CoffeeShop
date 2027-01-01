@@ -1,0 +1,109 @@
+name: Two-kitchen sharing comparison
+
+# forced_cooperation with no sharing, corrected sharing and whole-route sharing,
+# plus whole-route sharing in cramped_room. 10 seeds each, 2M steps.
+on:
+  push:
+    branches: ["claude/project-thread-izba56"]
+    paths: [".github/workflows/sharing-kitchens.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  STEPS: 2000000
+
+defaults:
+  run:
+    working-directory: experiments/sharing_comparison
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { id: fc0, env: forced_cooperation, seeds: "0", arms: "fixed baseline" }
+          - { id: fc1, env: forced_cooperation, seeds: "1", arms: "fixed baseline" }
+          - { id: fc2, env: forced_cooperation, seeds: "2", arms: "fixed baseline" }
+          - { id: fc3, env: forced_cooperation, seeds: "3", arms: "fixed baseline" }
+          - { id: fc4, env: forced_cooperation, seeds: "4", arms: "fixed baseline" }
+          - { id: fc5, env: forced_cooperation, seeds: "5", arms: "fixed baseline" }
+          - { id: fc6, env: forced_cooperation, seeds: "6", arms: "fixed baseline" }
+          - { id: fc7, env: forced_cooperation, seeds: "7", arms: "fixed baseline" }
+          - { id: fc8, env: forced_cooperation, seeds: "8", arms: "fixed baseline" }
+          - { id: fc9, env: forced_cooperation, seeds: "9", arms: "fixed baseline" }
+          - { id: fp0, env: forced_cooperation, seeds: "0 1", arms: "paths" }
+          - { id: op0, env: overcooked, seeds: "0 1", arms: "paths" }
+          - { id: fp2, env: forced_cooperation, seeds: "2 3", arms: "paths" }
+          - { id: op2, env: overcooked, seeds: "2 3", arms: "paths" }
+          - { id: fp4, env: forced_cooperation, seeds: "4 5", arms: "paths" }
+          - { id: op4, env: overcooked, seeds: "4 5", arms: "paths" }
+          - { id: fp6, env: forced_cooperation, seeds: "6 7", arms: "paths" }
+          - { id: op6, env: overcooked, seeds: "6 7", arms: "paths" }
+          - { id: fp8, env: forced_cooperation, seeds: "8 9", arms: "paths" }
+          - { id: op8, env: overcooked, seeds: "8 9", arms: "paths" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Install
+        run: |
+          pip install torch==2.2.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+      - name: Smoke test
+        run: python run.py --env ${{ matrix.env }} --steps 3000 --seeds 0 --arms paths --jobs 1 --out /tmp/smoke
+      - name: Train
+        timeout-minutes: 340
+        run: python run.py --env ${{ matrix.env }} --steps "$STEPS" --seeds ${{ matrix.seeds }} --arms ${{ matrix.arms }} --jobs 2
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kitchen-${{ matrix.id }}
+          path: experiments/sharing_comparison/runs/
+          retention-days: 90
+
+  analyze:
+    needs: train
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install "numpy<2" tensorboard
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 53055658180
+          github-token: ${{ github.token }}
+          pattern: seed-*
+          path: experiments/sharing_comparison/runs/
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 53078698347
+          github-token: ${{ github.token }}
+          pattern: fixed-*
+          path: experiments/sharing_comparison/runs/
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: kitchen-*
+          path: experiments/sharing_comparison/runs/
+          merge-multiple: true
+      - name: Compare
+        run: |
+          {
+            F="runs/forced_cooperation_$STEPS"; O="runs/overcooked_$STEPS"
+            for arm in fixed paths; do
+              echo "FORCED_COOPERATION $arm vs baseline, soup score"; python analyze.py "$F" $arm baseline
+              echo; echo "FORCED_COOPERATION $arm vs baseline, training return"; python analyze.py "$F" $arm baseline ep_return_env
+            done
+            echo; echo "CRAMPED_ROOM paths vs baseline, soup score"; python analyze.py "$O" paths baseline
+            echo; echo "CURVES"; python curves.py "$F"; python curves.py "$O" | grep -A5 "^paths"
+          } | tee result.txt
+          { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
