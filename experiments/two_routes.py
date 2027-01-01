@@ -146,9 +146,11 @@ class RouteClassifier:
             return torch.sigmoid(self.net(self._inputs(steps)).sum()).item()
 
 
-def evaluate(agent: PPOAgent, variant: str, size: int, label, greedy: bool, seed: int, episodes: int = 50) -> dict:
+def evaluate(agent: PPOAgent, variant: str, size: int, label, greedy: bool, seed: int, episodes: int = 50,
+             trapped_route: int | None = None) -> dict:
     """Run one frozen policy. ``label`` is fixed for the whole episode."""
     env = TwoRoutesWrapper(variant, size, n_agents=episodes, seed=seed)
+    env.trapped_route = dict.fromkeys(env.agent_ids, trapped_route)  # the same agent plays them all
     obs, _ = env.reset()
     gen = torch.Generator().manual_seed(seed)
     xs = {a: [env._pos[a][0]] for a in env.agent_ids}
@@ -338,8 +340,9 @@ def run(variant: str, arm: str, seed: int, steps: int, size: int, n_agents: int,
 
     evals = {}
     for mode in ("sampled", "greedy"):
-        rows = [evaluate(ag, variant, size, k, mode == "greedy", 1000 * seed + 10 * i + (k or 0))
-                for i, ag in enumerate(agents.values())
+        rows = [evaluate(ag, variant, size, k, mode == "greedy", 1000 * seed + 10 * i + (k or 0),
+                         trapped_route=env.trapped_route[a])
+                for i, (a, ag) in enumerate(agents.items())
                 for k in (range(N_STRATEGIES) if labelled else [None])]
         evals[mode] = {m: float(np.mean([r[m] for r in rows])) for m in ("success", "crashed", "steps", "turnarounds")}
         evals[mode]["success_each"] = [r["success"] for r in rows]
@@ -358,7 +361,7 @@ def _job(kwargs: dict) -> dict:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--variants", nargs="+", default=VARIANTS, choices=VARIANTS)
+    p.add_argument("--variants", nargs="+", default=VARIANTS[:3], choices=VARIANTS)
     p.add_argument("--arms", nargs="+", default=ARMS, choices=ALL_ARMS)
     p.add_argument("--seeds", type=int, default=8)
     p.add_argument("--steps", type=int, default=10_240, help="training steps per agent")

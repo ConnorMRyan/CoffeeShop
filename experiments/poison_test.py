@@ -16,8 +16,10 @@ trust, and only then starts.
 
 Defences: ``none``, ``filter`` (the mediator's baseline filter), ``dampener`` (its
 gossip dampener), ``both``, ``trust`` (``core_marl.trust``: one teacher at a time,
-judged by whether copying it pays off), and ``voices``, an idea that is not in the framework:
-pick who to copy at random first, so that no agent can fill the batch.
+judged by whether copying it pays off), ``picking`` (``core_marl.advice``: agents drop
+advice that ended their own episodes), ``picking-trust`` (both), and
+``voices``, an idea that is not in the framework: pick who to copy at random first, so
+that no agent can fill the batch.
 
     python experiments/poison_test.py --out results/poison_test.json
 """
@@ -40,6 +42,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from agents.ppo import PPOAgent, PPOConfig  # noqa: E402
 from core_marl import CoffeeShopMediator, SharedExperienceBuffer, SocialActor, SocialActorConfig  # noqa: E402
+from core_marl.advice import AdvicePicker  # noqa: E402
 from core_marl.experience_buffer import ExperienceBatch  # noqa: E402
 from core_marl.mediator import MediatorConfig  # noqa: E402
 from core_marl.trust import EarnedTrust  # noqa: E402
@@ -48,7 +51,7 @@ from experiments.sharing_checks import CELLS, MOVES, add_row  # noqa: E402
 
 CLAIMS = {"honest": 0.0, "inverted": 1.0, "boast": 5.0, "turncoat": 1.0, "turncoat-boast": 5.0}
 TURNS = 1 / 3
-DEFENCES = ("none", "filter", "dampener", "both", "voices", "trust")
+DEFENCES = ("none", "filter", "dampener", "both", "voices", "trust", "picking", "picking-trust")
 ORACLE, SABOTEUR = "agent_0", "agent_1"
 CASES = {
     "clean": ("clean", 0.0), "relapse": ("relapse", 0.5), "honest": ("honest", 0.0),
@@ -86,7 +89,8 @@ def run(poison: str, start: float, defence: str, seed: int, steps: int, omega: f
         shared_reward=False, baseline_filter=defence in ("filter", "both"),
         gossip_dampener=defence in ("dampener", "both")))
     shared = SharedExperienceBuffer(capacity=5000)
-    trust = EarnedTrust() if defence == "trust" else None
+    trust = EarnedTrust() if "trust" in defence else None
+    picker = AdvicePicker() if "picking" in defence else None
     cells, moves = torch.as_tensor(CELLS), torch.as_tensor(MOVES)
     right_move = {c.tobytes(): int(m) for c, m in zip(CELLS, MOVES)}
 
@@ -130,6 +134,8 @@ def run(poison: str, start: float, defence: str, seed: int, steps: int, omega: f
             ag.update(last_vals={a: last})
         rows, ratings, outcomes, _ = mediator.rate_experience(recent)
         shared.add(ratings, t, rows, outcomes)
+        if picker:
+            picker.watch(recent)
         recent = ExperienceBatch()
         gossip, good = mediator.gossip_factor(), []
         teachers = {a: trust.teacher(a, mediator.averages()) for a in blind} if trust else {}
@@ -138,7 +144,8 @@ def run(poison: str, start: float, defence: str, seed: int, steps: int, omega: f
                 if trust and teachers[a] is None:
                     continue
                 got = (pick_by_voice(shared, 32) if defence == "voices"
-                       else shared.sample(32, mediator.baseline(a), source=teachers.get(a)))
+                       else shared.sample(32, mediator.baseline(a), source=teachers.get(a),
+                                          weigh=picker.weigher(a) if picker else None))
                 if not got.observations:
                     continue
                 o = np.stack([v for d in got.observations for v in d.values()])
@@ -159,7 +166,7 @@ def _job(kwargs: dict) -> dict:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--defences", nargs="+", default=DEFENCES, choices=DEFENCES)
+    p.add_argument("--defences", nargs="+", default=DEFENCES[:6], choices=DEFENCES)
     p.add_argument("--cases", nargs="+", default=list(CASES), choices=CASES)
     p.add_argument("--seeds", type=int, default=3)
     p.add_argument("--first-seed", type=int, default=0)
@@ -180,13 +187,13 @@ def main() -> None:
         lines = ",\n".join(json.dumps(r, separators=(",", ":")) for r in small)
         a.out.write_text('{"runs":[\n' + lines + "\n]}\n")
     print(f"{len(rows)} runs in {time.time() - began:.0f}s\nchance of reaching the exit, averaged over seeds")
-    print("poison         starts defence  | halfway  lowest after   end (each seed)          good moves  dampening")
+    print("poison         starts defence       | halfway  lowest after   end (each seed)          good moves  dampening")
     for (c, s), d in itertools.product(cases, a.defences):
         r = [x["curve"] for x in rows if (x["poison"], x["start"], x["defence"]) == (c, s, d)]
         half = len(r[0]) // 2
         end = [x[-1]["reach"] for x in r]
         good = [v["good_moves"] for x in r for v in x[half:] if v["good_moves"] is not None]
-        print(f"{c:14} {s:5.0%}  {d:8} | {np.mean([x[half - 1]['reach'] for x in r]):6.0%} "
+        print(f"{c:14} {s:5.0%}  {d:13} | {np.mean([x[half - 1]['reach'] for x in r]):6.0%} "
               f"{np.mean([min(v['reach'] for v in x[half:]) for x in r]):10.0%} {np.mean(end):11.0%} "
               f"({' '.join(format(e, '.0%') for e in end)}) {np.mean(good) if good else float('nan'):12.0%} "
               f"{np.mean([v['gossip'] for x in r for v in x[half:]]):10.2f}")

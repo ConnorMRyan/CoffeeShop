@@ -45,6 +45,19 @@ def test_steering_straight_ahead_crashes():
     assert info["agent_0"]["crashed"] and rew["agent_0"] == 0
 
 
+@pytest.mark.parametrize("aid, safe", [("agent_0", 1), ("agent_1", 0)])
+def test_trap_shuts_one_route_for_each_half_of_the_agents(aid, safe):
+    env = TwoRoutesWrapper("trap", n_agents=2)
+    for route in (0, 1):
+        env.reset_agent(aid)
+        done = False
+        while not done:
+            _, rew, term, _, info = env.step({aid: env.expert_action(aid, route)})
+            done = term[aid]
+        assert info[aid]["won"] == rew[aid] == (route == safe)
+        assert info[aid]["crashed"] == (route != safe)
+
+
 def test_episode_is_cut_off_at_the_time_limit():
     env = TwoRoutesWrapper("maze", n_agents=1)
     env.reset()

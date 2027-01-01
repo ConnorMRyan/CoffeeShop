@@ -4,7 +4,7 @@ import heapq
 import math
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Tuple
+from typing import Any, Callable, Dict, List, Tuple
 
 import torch
 import numpy as np
@@ -56,6 +56,16 @@ class PrioritizedMemory:
     
     rank: float  # log of the decayed priority, on a scale shared by all ages
     outcome: float = math.inf  # reward of the whole episode this step came from
+    _key: bytes | None = None
+
+    def key(self) -> bytes:
+        """Fingerprint of a single-agent step, for ``AdvicePicker``. Worked out on first use."""
+        if self._key is None:
+            from core_marl.advice import step_key
+            obs, actions = self.data[:2]
+            (aid, o), = obs.items()
+            self._key = step_key(o, actions[aid])
+        return self._key
 
     def __lt__(self, other):
         # We want a min-heap to efficiently discard the lowest ranks during add
@@ -123,11 +133,12 @@ class SharedExperienceBuffer:
         return self._to_batch(heapq.nlargest(n, self._storage, key=effective_priority))
 
     def sample(self, n: int = 32, min_outcome: float = -math.inf,
-               source: str | None = None) -> ExperienceBatch:
+               source: str | None = None, weigh: Callable[[bytes], float] | None = None) -> ExperienceBatch:
         """Draw ``n`` memories at random, in proportion to their decayed priority.
 
         Memories from episodes that earned less than ``min_outcome`` are left out,
-        and so is everyone but ``source`` if it is given.
+        and so is everyone but ``source`` if it is given. ``weigh`` multiplies each
+        memory's chance, given its key; 0 rules it out (see ``AdvicePicker``).
 
         Memories with no priority are never drawn, so the batch is empty when
         nothing in the buffer is worth sharing.
@@ -136,6 +147,10 @@ class SharedExperienceBuffer:
             m.rank if m.outcome >= min_outcome and (source is None or source in m.data[0]) else -math.inf
             for m in self._storage
         ])
+        if weigh is not None:
+            factors = np.array([weigh(m.key()) if r > -math.inf else 0.0 for m, r in zip(self._storage, ranks)])
+            with np.errstate(divide="ignore"):
+                ranks = ranks + np.log(factors)
         if not np.isfinite(ranks).any():
             return ExperienceBatch()
         weights = np.exp(ranks - ranks.max())
