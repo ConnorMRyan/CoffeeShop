@@ -35,6 +35,11 @@ htmlcov/
 .coverage
 *.pt
 
+# Large non-runtime repo data
+docs/
+results/
+experiments/sharing_comparison/
+
 # IDE
 .vscode/
 .idea/
