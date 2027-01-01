@@ -28,7 +28,7 @@ Picking by surprise failed because nearly every pick was the same step, the last
 
 **Copying two good solutions can average them into a bad one.** Labeling each strategy, and teaching the labels before reward learning starts, kept both alive. [Full results](results/strategies.md)
 
-**Overcooked showed no benefit yet.** In the one kitchen tested, neither of two earlier versions of sharing beat agents that didn't share. Those versions had the same flaw as picking by surprise, so the question is still open. [Section 6.2 of the paper](COFFEESHOP.MD#62-overcooked-ai)
+**In Overcooked, sharing helped only where agents need each other.** In a kitchen where neither cook can score alone, sharing whole routes averaged 59 points, against 33 for agents that made the same updates from their own experience and 31 with neither. In an easier kitchen, learning from their own experience did far better than sharing, 135 against 66. These are means of 10 seeds. [Section 6.2 of the paper](COFFEESHOP.MD#62-overcooked-ai)
 
 ## How it works
 

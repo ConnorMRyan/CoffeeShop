@@ -7,7 +7,7 @@
 
 ## Abstract
 
-On-policy algorithms such as Proximal Policy Optimization (PPO) offer training stability but are sample-inefficient in sparse-reward and procedurally generated environments. We present CoffeeShop, a multi-agent reinforcement learning (MARL) framework that combines the stability of on-policy gradient updates with selective off-policy experience sharing across a population of agents. The architecture draws on established ideas from Distributed Prioritized Experience Replay (APEX), Population-Based Training (PBT), and V-trace, integrating them with two targeted contributions: (1) a per-agent Learned Openness parameter ω that dynamically gates receptivity to shared experiences based on internal uncertainty, and (2) a population-level Gossip Factor η that suppresses inter-agent sharing during collective performance regression. We describe the architecture, motivate each design choice against prior work, and report first experiments. In a small maze that blind agents cannot solve by chance, a corrected sharing rule raised their success from 0% to 98% at a fixed openness of 0.8, but only 6% at 0.2. In Overcooked-AI (`cramped_room`, 2 million steps), two versions of sharing showed no overall benefit over the same agents without sharing. Those versions mostly copied rewarded steps rather than the actions leading to them, so they do not settle whether sharing whole routes helps. In the maze, neither the reward filter nor the Gossip Factor reliably stopped one agent that misreported its rewards. A third mechanism, earned trust, did better but was slower on skills that take long to learn. The central claim, that learned openness outperforms fixed-rate sharing, has not yet been tested.
+On-policy algorithms such as Proximal Policy Optimization (PPO) offer training stability but are sample-inefficient in sparse-reward and procedurally generated environments. We present CoffeeShop, a multi-agent reinforcement learning (MARL) framework that combines the stability of on-policy gradient updates with selective off-policy experience sharing across a population of agents. The architecture draws on established ideas from Distributed Prioritized Experience Replay (APEX), Population-Based Training (PBT), and V-trace, integrating them with two targeted contributions: (1) a per-agent Learned Openness parameter ω that dynamically gates receptivity to shared experiences based on internal uncertainty, and (2) a population-level Gossip Factor η that suppresses inter-agent sharing during collective performance regression. We describe the architecture, motivate each design choice against prior work, and report first experiments. In a small maze that blind agents cannot solve by chance, a corrected sharing rule raised their success from 0% to 98% at a fixed openness of 0.8, but only 6% at 0.2. In Overcooked-AI (2 million steps, 10 seeds per arm), the benefit of sharing whole routes to a success depended on the task. In `forced_cooperation`, where neither cook can score alone, it beat a control that made the same updates from each agent's own steps (58.6 against 33.4). In `cramped_room`, the control was far better than sharing (135.2 against 65.7). Two earlier versions, which mostly copied rewarded steps, showed no overall benefit. In the maze, neither the reward filter nor the Gossip Factor reliably stopped one agent that misreported its rewards. A third mechanism, earned trust, did better but was slower on skills that take long to learn. The central claim, that learned openness outperforms fixed-rate sharing, has not yet been tested.
 
 ---
 
@@ -144,7 +144,9 @@ The result depends strongly on openness. At ω = 0.2, only one of three seeds ha
 
 ### 6.2 Overcooked-AI
 
-We compared sharing with no sharing in the `cramped_room` kitchen for 2 million steps per run. Each run has two kitchens with two cooks each. Both arms use the same number of environments and the same team-averaged rewards, so sharing is the only difference. The score is soup-delivery reward per episode for a kitchen.
+We compared sharing with no sharing for 2 million steps per run. Each run has two kitchens with two cooks each. All arms use the same number of environments and the same team-averaged rewards. The score is soup-delivery reward per episode for a kitchen.
+
+**First two tests: copying rewarded steps.** These ran in the `cramped_room` kitchen, and sharing is the only difference between the arms.
 
 - **Original sharing** is the full implementation as designed, with 5 seeds per arm.
 - **Corrected sharing** repairs a critic-quality gate that never updated, pushes each step once, expires old memories, and samples by priority instead of always taking the top 16. It has 10 seeds per arm. Five of the no-sharing runs are those of the first test, so the two tests are not independent. The whole-run mean was chosen as the main measure before the runs.
@@ -162,15 +164,46 @@ We compared sharing with no sharing in the `cramped_room` kitchen for 2 million 
 
 Neither test detected an overall benefit. Corrected sharing appears to slow early learning, although that p value is not adjusted for looking at three periods (about 0.04 after a Bonferroni correction). By the end of training the two arms were level. The intervals are wide enough that a moderate effect in either direction cannot be ruled out.
 
-These tests do not settle whether sharing helps in Overcooked. In a 10,000-step check, 81% of the steps copied by corrected sharing in the second half were themselves rewarded, which is the flaw that Section 6.1 found and fixed. In the original version, the sharing signal was also very weak.
+These two tests do not settle whether sharing helps in Overcooked. In a 10,000-step check, 81% of the steps copied by corrected sharing in the second half were themselves rewarded, which is the flaw that Section 6.1 found and fixed. In the original version, the sharing signal was also very weak.
 
-**Pending.** A third test has been started but has not finished, with 10 seeds per arm. It applies the whole-route approach of Section 6.1 in `cramped_room`, and compares no sharing, corrected sharing and whole-route sharing in the harder `forced_cooperation` kitchen. No results are reported here.
+**Third and fourth tests: sharing whole routes.** These add a second kitchen, `forced_cooperation`, where neither cook can deliver a soup without the other. There are 10 seeds per arm, and the `cramped_room` runs without sharing are reused from the first two tests.
+
+- **Whole-route sharing** follows the corrected rule of Section 6.1. Steps are weighted by how much better things went from there on than the sender expected, and imitation has its own optimizer, with learned openness setting its step size.
+- **Own experience only** is a control. It makes the same number of imitation updates, with steps picked the same way, but only from the agent's own recent steps. It separates the effect of sharing from the effect of the extra updates. We added it after seeing that whole-route sharing beat no sharing.
+
+*Table 3. Mean soup score in Overcooked, 10 seeds per arm.*
+
+| Kitchen | Period | Whole-route sharing | Own experience only | No sharing |
+|---|---|---|---|---|
+| `forced_cooperation` | First quarter | 1.9 | 2.5 | 5.5 |
+| | **Whole run (main measure)** | **58.6** | **33.4** | **31.4** |
+| | Last 10% | 109.1 | 57.5 | 46.1 |
+| `cramped_room` | First quarter | 2.8 | 72.5 | 34.6 |
+| | **Whole run (main measure)** | **65.7** | **135.2** | **57.0** |
+| | Last 10% | 151.9 | 163.8 | 68.6 |
+
+*Table 4. Differences in whole-run score, with 95% bootstrap intervals and permutation p values.*
+
+| Kitchen | Comparison | Difference | 95% interval | p |
+|---|---|---|---|---|
+| `forced_cooperation` | Sharing minus own experience | +25.2 | +17.5 to +34.0 | <0.001 |
+| | Sharing minus no sharing | +27.2 | +20.8 to +35.5 | <0.001 |
+| | Own experience minus no sharing | +2.0 | -8.4 to +12.7 | 0.71 |
+| `cramped_room` | Sharing minus own experience | -69.5 | -79.4 to -58.8 | <0.001 |
+| | Sharing minus no sharing | +8.6 | +1.3 to +15.3 | 0.036 |
+| | Own experience minus no sharing | +78.2 | +67.8 to +87.1 | <0.001 |
+
+In `forced_cooperation`, sharing beat both alternatives, and the extra updates alone gave no clear benefit. In `cramped_room`, agents did about twice as well over the whole run when they relearned from their own good steps. Sharing's small gain over no sharing there is therefore not evidence for sharing, since the same updates did much better without it. Sharing was also slow to start in both kitchens.
+
+The corrected sharing of the second test was also run in `forced_cooperation`, and again showed no clear benefit (34.5 against 31.4, 95% interval for the difference -5.8 to +12.9).
+
+These results support a narrow claim: sharing whole routes can help when a task needs cooperation. They do not show that sharing helps in general. We did not test why the two kitchens differ. The sharing arm also draws on a larger pool, with the recent steps of three other agents instead of one agent's own, and that could account for part of the difference.
 
 ### 6.3 Can One Bad Agent Take Over?
 
 We added a saboteur to the needle maze that shares wrong moves and misreports their reward. It claims either 1, the same as a real success ("inverted"), or 5 ("boast"). Openness is 0.8 and training lasts 12,288 steps.
 
-*Table 3. Chance that a blind agent reaches the exit at the end. Mean of 3 seeds. The last column repeats earned trust on 3 new seeds.*
+*Table 5. Chance that a blind agent reaches the exit at the end. Mean of 3 seeds. The last column repeats earned trust on 3 new seeds.*
 
 | Case | No defence | Reward filter | Gossip Factor | Earned trust | Earned trust, new seeds |
 |---|---|---|---|---|---|
@@ -193,7 +226,7 @@ Earned trust has a clear weakness on skills that are slow to learn. At ω = 0.2,
 
 Copying several good solutions at once can average them into a bad one. We tested this in three small worlds, each with a left and a right route of equal length, with 4 agents per population and 8 seeds. Two are mazes: in one the agent sees its exact cell, and in the other ("fog") different cells can look alike. In the third, "steering", the agent picks a continuous sideways speed, and the average of left and right leads straight into an obstacle. Openness is 0.1.
 
-*Table 4. Success rate when sharing whole successful episodes, with and without a label naming the route.*
+*Table 6. Success rate when sharing whole successful episodes, with and without a label naming the route.*
 
 | Training | Label | Maze | Fog | Steering |
 |---|---|---|---|---|
@@ -208,8 +241,9 @@ Averaging is a real problem when agents only copy, and labels fix it. Once PPO t
 ### 6.5 Limitations
 
 - The positive results come from toy worlds with scripted experts, mostly with 3 to 8 seeds.
-- The Overcooked results cover one kitchen and two versions of sharing that mostly copy rewarded steps.
-- The Overcooked runs also used the diversity mechanism of Section 5.2, here as a temporary ban on imitation for one agent at a time. Its contribution was not separated out.
+- The Overcooked results cover two kitchens, with one setting of each method. Only one of the two favored sharing over the own-experience control.
+- In that control, agents drew on a smaller pool of steps than in the sharing arm, so pool size was not separated from whose steps were copied. The p values are not adjusted for the number of comparisons.
+- The first two Overcooked tests also used the diversity mechanism of Section 5.2, here as a temporary ban on imitation for one agent at a time. Its contribution was not separated out.
 - The poison tests use one saboteur acting alone that misreports its reward. Several working together were not tested.
 - No experiment yet compares learned with fixed openness, or CoffeeShop with PBT or APEX.
 
@@ -218,7 +252,7 @@ Averaging is a real problem when agents only copy, and labels fix it. Once PPO t
 - Needle maze: [`results/sharing_checks.md`](results/sharing_checks.md)
 - Poison tests and earned trust: [`results/poison_test.md`](results/poison_test.md)
 - Two routes: [`results/two_routes.md`](results/two_routes.md) and [`results/strategies.md`](results/strategies.md)
-- Overcooked: [results by seed](https://github.com/ConnorMRyan/CoffeeShop/blob/19fe76cec77643956f1fff3b30bbfeb65c66ed47/experiments/sharing_comparison/RESULTS.md), with the runs of the [first](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53055658180), [second](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53078698347) and [third, pending](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53099298911) tests
+- Overcooked: [results by seed](https://github.com/ConnorMRyan/CoffeeShop/blob/05db3ade05ab508988cadc7dc06a1a1578580e32/experiments/sharing_comparison/RESULTS.md), with the runs of the [first](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53055658180), [second](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53078698347), [third](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53099298911) and [fourth](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53146272608) tests
 
 ---
 
@@ -238,7 +272,7 @@ Planned ablations include: (a) fixed ω vs. learned ω, (b) global priority vs. 
 
 CoffeeShop proposes a selective social experience sharing mechanism for multi-agent RL in sparse-reward environments. The architecture synthesizes established components — prioritized replay (Schaul et al., 2015), distributed actor-learner design (APEX, IMPALA), and population diversity maintenance (PBT, QD-RL) — and contributes two targeted mechanisms: Learned Openness (ω) as a demand-driven, uncertainty-conditioned receptivity gate, and the Gossip Factor (η) as a population-level sharing suppressor during collective regression.
 
-The first experiments give a mixed picture. Sharing can transfer a skill that agents could not find alone, provided that it passes on the whole route to a success and that openness is high enough for the training time available. In Overcooked, the versions tested so far showed no overall benefit, and a test of whole-route sharing is pending. The reward filter and the Gossip Factor did not reliably protect the population from a bad agent. Judging peers by whether copying them pays off worked better, at a cost on slow-to-learn skills. The primary empirical claim — that selection-based off-policy gating outperforms fixed-rate sharing and importance-sampling correction in sparse-reward domains — remains to be validated by the study outlined in Section 7.
+The first experiments give a mixed picture. Sharing can transfer a skill that agents could not find alone, provided that it passes on the whole route to a success and that openness is high enough for the training time available. In Overcooked, sharing whole routes helped in the kitchen that requires cooperation, while in the other kitchen agents did far better relearning from their own experience. The reward filter and the Gossip Factor did not reliably protect the population from a bad agent. Judging peers by whether copying them pays off worked better, at a cost on slow-to-learn skills. The primary empirical claim — that selection-based off-policy gating outperforms fixed-rate sharing and importance-sampling correction in sparse-reward domains — remains to be validated by the study outlined in Section 7.
 
 ---
 
