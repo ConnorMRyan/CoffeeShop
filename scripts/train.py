@@ -123,9 +123,8 @@ def main(cfg: DictConfig) -> None:
     base_seed = cfg.run.get("seed", 42)
     env_seed = base_seed + rank
     
-    env_params = {}
-    if cfg.env.name == "overcooked":
-        env_params.update(dict(cfg.env.params))
+    # Everything in conf/env/<name>.yaml goes to the environment, except these two
+    env_params = {k: v for k, v in cfg.env.items() if k not in ("name", "shared_reward")}
 
     env = make_env(cfg.env.name, env_params, seed=env_seed)
 
@@ -134,6 +133,7 @@ def main(cfg: DictConfig) -> None:
         hidden_size=cfg.mediator.critic_hidden,
         learning_rate=cfg.mediator.critic_lr,
         gamma=cfg.mediator.gamma,
+        shared_reward=cfg.env.get("shared_reward", True),
         baseline_filter=cfg.mediator.get("baseline_filter", True),
         gossip_dampener=cfg.mediator.get("gossip_dampener", False),
     )
@@ -232,6 +232,9 @@ def main(cfg: DictConfig) -> None:
 
         # 2. Env step
         next_obs, rewards, terminated, truncated, infos = mediator.step(env_actions)
+        if any(terminated.values()) or any(truncated.values()):
+            # Everyone is reset below, so this is the last step of every agent's episode
+            truncated = {aid: truncated[aid] or not terminated[aid] for aid in truncated}
 
         # 3. Store local transitions for PPO AND for social sharing
         local_buffer.add(obs, env_actions, rewards, terminated, truncated, next_obs, infos)

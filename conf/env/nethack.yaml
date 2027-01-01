@@ -1,0 +1,5 @@
+name: nethack
+env_name: NetHackScore-v0
+horizon: 1000
+render_mode: null
+seed: null

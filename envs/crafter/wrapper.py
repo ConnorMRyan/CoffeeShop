@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional, Tuple
 
+import gymnasium as gym
 import numpy as np
 import torch
 
@@ -61,6 +62,14 @@ class CrafterSocialWrapper(SocialEnvWrapper):
     @property
     def agent_ids(self) -> List[str]:
         return self._agent_ids
+
+    @property
+    def obs_space(self) -> gym.Space:
+        return gym.spaces.Box(0.0, 1.0, (_OBS_DIM,), np.float32)
+
+    @property
+    def act_space(self) -> gym.Space:
+        return gym.spaces.Discrete(_ACTION_DIM)
 
     @property
     def obs_dim(self) -> int:

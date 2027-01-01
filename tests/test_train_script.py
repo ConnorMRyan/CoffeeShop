@@ -1,17 +1,18 @@
-"""Runs scripts/train.py for real on the needle world."""
+"""Runs scripts/train.py for real, on every world whose package is installed."""
 import os
 import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import torch
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _train(cwd, steps):
-    args = ["env=needle", "agent.hidden=32", "mediator.critic_hidden=32", f"run.steps={steps}", "run.horizon=128",
-            "run.meeting_interval=128", "run.meeting_interval_warmup=0", "run.checkpoint_interval=256"]
+def _train(cwd, steps, world="needle", every=128):
+    args = [f"env={world}", "agent.hidden=32", "mediator.critic_hidden=32", f"run.steps={steps}", f"run.horizon={every}",
+            f"run.meeting_interval={every}", "run.meeting_interval_warmup=0", "run.checkpoint_interval=256"]
     env = {**os.environ, "PYTHONPATH": str(ROOT)}
     done = subprocess.run([sys.executable, str(ROOT / "scripts" / "train.py"), *args], cwd=cwd, env=env,
                           capture_output=True, text=True, timeout=120)
@@ -33,3 +34,9 @@ def test_each_agent_trains_its_own_network_and_resumes(tmp_path):
     del old["agents"]
     torch.save(old, saved)
     assert "Resumed at step 256" in _train(tmp_path, 300)
+
+
+@pytest.mark.parametrize("world, package", [("overcooked", "overcooked_ai_py"), ("crafter", "crafter"), ("nethack", "nle")])
+def test_training_starts_with_the_committed_settings(tmp_path, world, package):
+    pytest.importorskip(package)
+    assert "Training complete" in _train(tmp_path, 32, world, every=16)
