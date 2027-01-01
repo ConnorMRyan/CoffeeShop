@@ -1,0 +1,29 @@
+name: Sharing curves
+
+# Prints curves from a finished "Sharing comparison" run.
+on:
+  push:
+    branches: ["claude/project-thread-izba56"]
+    paths: [".github/workflows/sharing-curves.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  curves:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install "numpy<2" tensorboard
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 53055658180
+          github-token: ${{ github.token }}
+          pattern: seed-*
+          path: runs/
+          merge-multiple: true
+      - run: python experiments/sharing_comparison/curves.py runs/overcooked_2000000
