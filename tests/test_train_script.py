@@ -47,6 +47,14 @@ def test_training_and_resuming_with_earned_trust(tmp_path):
     assert "Resumed at step 256" in _train(tmp_path, 400, extra=["mediator.earned_trust=true"])
 
 
+def test_training_and_resuming_with_picking_advice(tmp_path):
+    extra = ["mediator.picking_advice=true"]
+    _train(tmp_path, 256, extra=extra)
+    saved = torch.load(tmp_path / "checkpoints" / "default_run" / "checkpoint_256.pt", weights_only=False)
+    assert saved["picker"]["deadly"]  # wrong steps end episodes in the needle maze
+    assert "Resumed at step 256" in _train(tmp_path, 400, extra=extra)
+
+
 # Runs a script as a file would run, hiding the project if it happens to be installed (as it is in CI)
 RUN_UNINSTALLED = """
 import runpy, sys

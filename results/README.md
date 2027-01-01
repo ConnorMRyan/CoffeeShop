@@ -16,6 +16,10 @@ Does the sharing path work, before spending GPU time on it? See [sharing_checks.
 
 Can one bad agent take over the sharing, and do the defences help? See [poison_test.md](poison_test.md).
 
+## Picking advice
+
+Should each agent check shared moves against its own experience? See [picking_advice.md](picking_advice.md).
+
 ## Crafter
 
 | Run | Config | Seed | Steps | Mean Reward | Notes |

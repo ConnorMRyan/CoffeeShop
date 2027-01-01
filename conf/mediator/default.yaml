@@ -16,3 +16,4 @@ img_w: 64
 baseline_filter: true   # agents skip shared episodes that did worse than their own average
 gossip_dampener: false  # everyone copies less while the population is doing badly; see results/poison_test.md
 earned_trust: false     # agents copy one teacher at a time, and trust those it pays off to copy; see results/poison_test.md
+picking_advice: false   # each agent ignores shared moves that ended its own episodes and favors those of its latest good one; see results/picking_advice.md

@@ -1,13 +1,17 @@
 """A small world with two equally good routes from start to goal.
 
 Each agent gets its own private copy, so agents only affect each other through
-what they share. The only reward is +1 for reaching the goal. Three variants:
+what they share. The only reward is +1 for reaching the goal. Four variants:
 
 - ``maze``:  a ring-shaped corridor. The agent sees exactly which cell it is in.
 - ``fog``:   the same ring, but the agent sees only its row and the walls next
              to it, so cells along the top and bottom corridors look alike.
 - ``steer``: the agent always moves forward and picks a sideways speed (one
              continuous number) to get round a block and back to a gate.
+- ``trap``:  ``maze`` with a trap halfway up one side, which ends the episode. It
+             is on the left for even-numbered agents and on the right for the rest,
+             so the route that works for half the agents fails for the other half.
+             Agents don't see the traps.
 """
 from __future__ import annotations
 
@@ -19,7 +23,7 @@ import numpy as np
 from envs.base import SocialEnvWrapper
 
 MOVES = ((0, -1), (1, 0), (0, 1), (-1, 0))  # up, right, down, left
-VARIANTS = ("maze", "fog", "steer")
+VARIANTS = ("maze", "fog", "steer", "trap")
 
 # steer: sideways position x, forward step y
 MAX_SIDE_SPEED = 0.2
@@ -42,12 +46,14 @@ class TwoRoutesWrapper(SocialEnvWrapper):
         self.shortest = STEER_LENGTH if variant == "steer" else 2 * (size - 1)
         self.max_steps = STEER_LENGTH if variant == "steer" else 4 * self.shortest
         self._rng = np.random.default_rng(seed)
+        # Which route is deadly for each agent: 0 (left), 1 (right) or None
+        self.trapped_route = {a: i % 2 if variant == "trap" else None for i, a in enumerate(self.agent_ids)}
         self._pos: Dict[str, Tuple[float, int]] = {}
         self._t: Dict[str, int] = {}
 
     @property
     def obs_dim(self) -> int:
-        return {"maze": self.size ** 2, "fog": self.size + 4, "steer": 2}[self.variant]
+        return {"maze": self.size ** 2, "fog": self.size + 4, "steer": 2, "trap": self.size ** 2}[self.variant]
 
     @property
     def obs_space(self) -> gym.Space:
@@ -68,7 +74,7 @@ class TwoRoutesWrapper(SocialEnvWrapper):
         obs = np.zeros(self.obs_dim, dtype=np.float32)
         if self.variant == "steer":
             obs[:] = x, 2 * y / STEER_LENGTH - 1
-        elif self.variant == "maze":
+        elif self.variant in ("maze", "trap"):
             obs[y * self.size + x] = 1
         else:
             obs[y] = 1
@@ -105,8 +111,10 @@ class TwoRoutesWrapper(SocialEnvWrapper):
                 dx, dy = MOVES[int(action)]
                 if self._open(x + dx, y + dy):
                     x, y = x + dx, y + dy
-                crashed = False
-                won = done = (x, y) == (self.size // 2, 0)
+                route = self.trapped_route[aid]
+                crashed = route is not None and (x, y) == (route * (self.size - 1), self.size // 2)
+                won = (x, y) == (self.size // 2, 0)
+                done = won or crashed
             self._pos[aid] = (x, y)
             obs[aid] = self._obs(aid)
             rew[aid] = float(won)
@@ -138,7 +146,7 @@ class TwoRoutesWrapper(SocialEnvWrapper):
 
 def demonstrate(env: TwoRoutesWrapper, route: int) -> List[Tuple[np.ndarray, float | int]]:
     """Run the scripted demonstrator once; return its (observation, action) steps."""
-    aid = env.agent_ids[0]
+    aid = next(a for a in env.agent_ids if env.trapped_route[a] != route)
     obs, steps, done = env.reset_agent(aid), [], False
     while not done:
         act = env.expert_action(aid, route)
