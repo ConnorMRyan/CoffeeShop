@@ -18,7 +18,8 @@ its own network of the same size in every arm.
 ``--study fixes`` runs all 8 combinations. ``--study picking`` takes picking apart.
 ``--study layouts`` repeats the main arms on a different random path for every seed.
 ``--study rules --on-mistake back`` compares the picking rules in a maze where a wrong
-step sets the agent back one cell instead of ending the episode.
+step sets the agent back one cell instead of ending the episode. ``--study buffer``
+checks how much of the score's effect comes from what the full buffer keeps.
 
     python experiments/fix_ablation.py --study fixes --out results/fix_ablation_fixes.json
 """
@@ -80,7 +81,16 @@ LAYOUTS = {**{n: FIXES[n] for n in ("none", "picking", "optimizer+eviction", "pi
            "random": PICKING["random"]}
 # The three rules with everything else equal, for the maze where mistakes don't end the episode
 RULES = {n: PICKING[n] for n in ("old picking", "old, one by one", "random", "new picking")}
-STUDIES = {"fixes": FIXES, "picking": PICKING, "layouts": LAYOUTS, "rules": RULES}
+# Can the score work through what a full buffer keeps, instead of through the draw?
+BUFFER = {
+    "return, random": PICKING["return, random"],
+    "return, random, old eviction": arm(aged_eviction=False, draw="random"),
+    "return, random, nothing evicted": arm(draw="random", capacity=50_000),
+    "new picking": arm(),
+    "new picking, nothing evicted": arm(capacity=50_000),
+    "random": PICKING["random"],
+}
+STUDIES = {"fixes": FIXES, "picking": PICKING, "layouts": LAYOUTS, "rules": RULES, "buffer": BUFFER}
 
 
 class _ByPriority(PrioritizedMemory):
@@ -135,7 +145,7 @@ def run(name: str, cfg: dict, scenario: str, omega: float, seed: int, steps: int
     agents = {a: PPOAgent(env.obs_space, env.act_space, PPOConfig(lr=1e-3)) for a in blind}
     actors = {a: SocialActor(ag, SocialActorConfig(id=a, omega_init=omega)) for a, ag in agents.items()}
     mediator = CoffeeShopMediator(env, MediatorConfig(shared_reward=False))
-    shared = (SharedExperienceBuffer if cfg["aged_eviction"] else OldEvictionBuffer)(capacity=5000)
+    shared = (SharedExperienceBuffer if cfg["aged_eviction"] else OldEvictionBuffer)(cfg.get("capacity", 5000))
     obs_on_path = np.stack([cell_obs(c, size) for c in env.path[:-1]])
     cells, moves = torch.as_tensor(obs_on_path), torch.as_tensor(path)
     best_move = {c.tobytes(): m for c, m in zip(obs_on_path, path)}
@@ -230,7 +240,7 @@ def main() -> None:
     p.add_argument("--scenarios", nargs="+", default=("oracle", "all"), choices=("oracle", "all"),
                    help="whose steps are shared")
     p.add_argument("--omegas", nargs="+", type=float, default=[0.8])
-    p.add_argument("--lengths", nargs="+", type=int, default=[8, 15, 30], help="path lengths, for layouts")
+    p.add_argument("--lengths", nargs="+", type=int, help="draw a random path of this length per seed (layouts: 8 15 30)")
     p.add_argument("--on-mistake", choices=("end", "back"), default="end", help="what a wrong step does")
     p.add_argument("--seeds", type=int, default=10)
     p.add_argument("--steps", type=int, default=10_240)
@@ -238,7 +248,7 @@ def main() -> None:
     p.add_argument("--out", type=Path)
     a = p.parse_args()
     arms = {n: c for n, c in STUDIES[a.study].items() if not a.arms or n in a.arms}
-    lengths = a.lengths if a.study == "layouts" else [None]
+    lengths = a.lengths or ([8, 15, 30] if a.study == "layouts" else [None])
     jobs = [dict(name=n, cfg=c, scenario=s, omega=w, seed=i, steps=a.steps, length=k,
                  on_mistake=a.on_mistake)
             for i, k, s, w, (n, c) in itertools.product(range(a.seeds), lengths, a.scenarios, a.omegas, arms.items())]

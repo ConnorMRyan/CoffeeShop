@@ -4,8 +4,11 @@
 to 98% in the needle maze. This page switches each change on and off by itself.
 
 **Short answer: how steps are picked, and nothing else.** The new picking rule alone takes success
-from 0% to 98%. The eviction fix made no difference here. The optimizer fix made openness a real
+from 0% to 98%. Counting age in eviction made no difference here. The optimizer fix made openness a real
 dial, which *slows* learning at low openness. Neither helped without the new picking.
+
+Inside the new rule, the score is what matters. It can work through which steps are drawn or through
+which steps a full buffer keeps. Either one is enough, as long as the draw isn't always the top 32.
 
 ## What was compared
 
@@ -55,7 +58,8 @@ best reached 33%.
 Without the optimizer fix, openness 0.2 and 0.8 give almost the same result. That is the Adam problem
 showing up in training: the setting did very little.
 
-Eviction may still matter in a world that changes. Here an old correct move is as good as a new one.
+This tests only whether *age* counts in eviction, and it may still matter in a world that changes. Here
+an old correct move is as good as a new one. Evicting by *score* is another matter: see section 2.
 
 ## 2. Three ways to pick, all else equal
 
@@ -81,20 +85,46 @@ earns its place when there are bad steps to avoid.
 
 ### What inside the new rule matters
 
-Both halves do: the score, and drawing at random in proportion to it.
-
-| Score | Drawn | oracle | all |
+| Score | 32 drawn | oracle | all |
 |---|---|---|---|
 | Surprise | Top 32 | 0% | 0% |
 | Surprise | In proportion | 96% | 0% |
 | New score | Top 32 | 30% (0% to 87%) | 0% |
-| New score | In proportion | 98% | 98% |
+| New score | In proportion | 98% | 98% (97% to 98%) |
+| New score | Uniformly at random | 98% | 96% (85% to 98%) |
 | New score, same 32 reused 8 times | In proportion | 98% | 98% |
 
-- Always taking the top 32 gives too little variety, whatever the score.
-- Surprise can't tell good news from bad. Once blind agents' steps are in the pool, only about two
-  thirds of what it copied in the last meeting was right, against all of it for the new score.
+- **The score is essential once bad steps are in the pool.** Surprise can't tell good news from bad.
+  With everyone sharing, only about two thirds of what it copied in the last meeting was right,
+  against all of it for the new score.
+- **Drawing in proportion isn't essential.** Uniform draws did nearly as well, though two of ten seeds
+  lagged (85% and 92%).
+- **Always taking the top 32 fails,** whatever the score. It gives too little variety.
 - Redrawing for each imitation step made no difference.
+
+### Why uniform draws work: the buffer filters too
+
+With uniform draws, the score still decides what a full buffer throws away. The buffer holds 5,000
+steps and everyone together adds about 41,000, so mostly good steps are left. To check, these runs
+raise the capacity so that nothing is evicted. Everyone's steps are shared:
+
+| New score used for | 15 steps | 30 steps |
+|---|---|---|
+| Keeping and drawing (today's code) | 98% | 94% |
+| Drawing only, nothing evicted | 98% | 93% |
+| Keeping only, uniform draws | 96% | 94% |
+| Keeping only, uniform draws, age ignored in eviction | 98% | 93% |
+| Neither: uniform draws, nothing evicted | 19% (10% to 25%) | 0% (0% to 4%) |
+
+The score has to act somewhere, and either place is enough. Whether eviction counts age still makes
+no difference. Filtering through the buffer needs the buffer to fill up, so drawing by score is the
+safer of the two. The 30-step column uses ten random paths, as in section 3.
+
+"Random" in the first tables of this section and in section 3 uses no score at all: uniform draws from
+the newest 5,000 steps.
+
+*Corrected: an earlier version said drawing in proportion was essential, and left out the
+uniform-draw row, which had been run.*
 
 ## 3. Other mazes
 
@@ -165,6 +195,8 @@ $A --study rules --on-mistake back                # 80 runs, about 7 minutes
 $A --study rules --omegas 0.2                     # 80 runs, about 7 minutes
 $A --study layouts --lengths 30 --scenarios all --on-mistake back \
    --arms none random picking+optimizer+eviction  # 30 runs, about 3 minutes
+$A --study buffer --scenarios all                 # 60 runs, about 6 minutes
+$A --study buffer --scenarios all --lengths 30    # 60 runs, about 6 minutes
 python experiments/adam_openness.py               # seconds
 ```
 
