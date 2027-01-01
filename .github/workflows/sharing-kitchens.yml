@@ -24,6 +24,7 @@ jobs:
     timeout-minutes: 355
     strategy:
       fail-fast: false
+      max-parallel: 15   # leave room for the repository's other checks (limit is 20)
       matrix:
         include:
           - { id: fc0, env: forced_cooperation, seeds: "0", arms: "fixed baseline" }
@@ -37,14 +38,14 @@ jobs:
           - { id: fc8, env: forced_cooperation, seeds: "8", arms: "fixed baseline" }
           - { id: fc9, env: forced_cooperation, seeds: "9", arms: "fixed baseline" }
           - { id: fp0, env: forced_cooperation, seeds: "0 1", arms: "paths" }
-          - { id: op0, env: overcooked, seeds: "0 1", arms: "paths" }
           - { id: fp2, env: forced_cooperation, seeds: "2 3", arms: "paths" }
-          - { id: op2, env: overcooked, seeds: "2 3", arms: "paths" }
           - { id: fp4, env: forced_cooperation, seeds: "4 5", arms: "paths" }
-          - { id: op4, env: overcooked, seeds: "4 5", arms: "paths" }
           - { id: fp6, env: forced_cooperation, seeds: "6 7", arms: "paths" }
-          - { id: op6, env: overcooked, seeds: "6 7", arms: "paths" }
           - { id: fp8, env: forced_cooperation, seeds: "8 9", arms: "paths" }
+          - { id: op0, env: overcooked, seeds: "0 1", arms: "paths" }
+          - { id: op2, env: overcooked, seeds: "2 3", arms: "paths" }
+          - { id: op4, env: overcooked, seeds: "4 5", arms: "paths" }
+          - { id: op6, env: overcooked, seeds: "6 7", arms: "paths" }
           - { id: op8, env: overcooked, seeds: "8 9", arms: "paths" }
     steps:
       - uses: actions/checkout@v4
