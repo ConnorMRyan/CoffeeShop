@@ -7,7 +7,7 @@
 
 ## Abstract
 
-On-policy algorithms such as Proximal Policy Optimization (PPO) offer training stability but are sample-inefficient in sparse-reward and procedurally generated environments. We present CoffeeShop, a multi-agent reinforcement learning (MARL) framework that combines the stability of on-policy gradient updates with selective off-policy experience sharing across a population of agents. The architecture draws on established ideas from Distributed Prioritized Experience Replay (APEX), Population-Based Training (PBT), and V-trace, integrating them with two targeted contributions: (1) a per-agent Learned Openness parameter ω that dynamically gates receptivity to shared experiences based on internal uncertainty, and (2) a population-level Gossip Factor η that suppresses inter-agent sharing during collective performance regression. We describe the architecture, motivate each design choice against prior work, and report first experiments. In a small maze that blind agents cannot solve by chance, a corrected sharing rule raised their success from 0% to 98% at a fixed openness of 0.8, but only 6% at 0.2. In Overcooked-AI (2 million steps, 10 seeds per arm), the benefit of sharing whole routes to a success depended on the task. In `forced_cooperation`, where neither cook can score alone, it beat a control that made the same updates from each agent's own steps (58.6 against 33.4). In `cramped_room`, the control was far better than sharing (135.2 against 65.7). Two earlier versions, which mostly copied rewarded steps, showed no overall benefit. In the maze, neither the reward filter nor the Gossip Factor reliably stopped one agent that misreported its rewards. A third mechanism, earned trust, did better but was slower on skills that take long to learn. The central claim, that learned openness outperforms fixed-rate sharing, has not yet been tested.
+On-policy algorithms such as Proximal Policy Optimization (PPO) offer training stability but are sample-inefficient in sparse-reward and procedurally generated environments. We present CoffeeShop, a multi-agent reinforcement learning (MARL) framework that combines the stability of on-policy gradient updates with selective off-policy experience sharing across a population of agents. The architecture draws on established ideas from Distributed Prioritized Experience Replay (APEX), Population-Based Training (PBT), and V-trace, integrating them with two targeted contributions: (1) a per-agent Learned Openness parameter ω that dynamically gates receptivity to shared experiences based on internal uncertainty, and (2) a population-level Gossip Factor η that suppresses inter-agent sharing during collective performance regression. We describe the architecture, motivate each design choice against prior work, and report first experiments. In a small maze that blind agents cannot solve by chance, a corrected sharing rule raised their success from 0% to 98% at a fixed openness of 0.8, but only 6% at 0.2. In Overcooked-AI (2 million steps, 10 seeds per arm), the benefit of sharing whole routes to a success depended on the task. In `forced_cooperation`, where neither cook can score alone, it beat a control that made the same updates from each agent's own steps (58.6 against 33.4). In `cramped_room`, the control was far better than sharing (135.2 against 65.7). Two earlier versions, which mostly copied rewarded steps, showed no overall benefit. In the maze, neither the reward filter nor the Gossip Factor reliably stopped one agent that misreported its rewards. A third mechanism, earned trust, did better but was slower on skills that take long to learn. We also give the central claim, that learned openness outperforms fixed-rate sharing, its first test. In five toy-maze conditions the rule as first written lost to the best fixed setting. The same rule moving ten times faster beat it (88% against 61% success at the end), but only by limiting damage from saboteurs that arrive late. A preset timetable protected equally well against those, and a fixed setting was better in a maze where agents need different routes.
 
 ---
 
@@ -17,7 +17,7 @@ In high-variance domains such as *The Binding of Isaac* (AIsaac) or long-horizon
 
 Several prior frameworks have addressed this tradeoff. APEX (Horgan et al., 2018) decouples acting from learning via a centralized prioritized replay buffer fed by distributed actors. IMPALA (Espeholt et al., 2018) similarly uses asynchronous actors with a centralized learner and corrects for off-policy data via the V-trace importance sampling estimator. Population-Based Training (PBT; Jaderberg et al., 2017) maintains an explicit population of agents and periodically copies weights and hyperparameters from higher-performing members to lower-performing ones.
 
-CoffeeShop synthesizes these approaches for the specific case of sparse-reward MARL. Rather than wholesale policy replacement (PBT) or unconstrained off-policy gradients (APEX/IMPALA), it introduces a selective, agent-controlled receptivity mechanism. The core research question is whether dynamically gating inter-agent experience sharing — conditioned on both receiver uncertainty and sender quality — yields better sample efficiency than fixed-rate sharing, without the training instability that unconstrained off-policy data introduces into on-policy agents. The experiments in Section 6 address earlier questions: whether sharing helps at all, and whether it can be trusted. They do not yet compare learned with fixed openness.
+CoffeeShop synthesizes these approaches for the specific case of sparse-reward MARL. Rather than wholesale policy replacement (PBT) or unconstrained off-policy gradients (APEX/IMPALA), it introduces a selective, agent-controlled receptivity mechanism. The core research question is whether dynamically gating inter-agent experience sharing — conditioned on both receiver uncertainty and sender quality — yields better sample efficiency than fixed-rate sharing, without the training instability that unconstrained off-policy data introduces into on-policy agents. Most experiments in Section 6 address earlier questions: whether sharing helps at all, and whether it can be trusted. Section 6.5 makes a first comparison of learned with fixed openness, in toy mazes only.
 
 ---
 
@@ -85,7 +85,7 @@ The primary distinction from V-trace is architectural: rather than correcting fo
 
 How ω enters the update also matters. Multiplying the imitation loss by ω has little effect under the Adam optimizer, which rescales gradients to a similar size. On a new agent, ω = 0.05 and ω = 1.0 produced the same step. In the toy-world implementation, ω instead sets the step size of a separate imitation optimizer.
 
-Learning ω by gradient descent on the imitation loss does not work either: lowering ω always lowers the loss, so ω can only fall. The uncertainty rule above gives ω a way to rise. It was active in the Overcooked experiments (Section 6.2), while the toy-world experiments used fixed values of ω.
+Learning ω by gradient descent on the imitation loss does not work either: lowering ω always lowers the loss, so ω can only fall. The uncertainty rule above gives ω a way to rise. It was active in the Overcooked experiments (Section 6.2). The toy-world experiments used fixed values of ω, except in Section 6.5, which compares the two and finds that the speed of this rule matters more than its upper limit.
 
 ### 4.2 Gossip Factor (η)
 
@@ -123,7 +123,7 @@ To prevent the population from collapsing onto a single dominant strategy, Coffe
 
 ## 6. Experiments
 
-The experiments use two codebases. The toy-world studies (Sections 6.1, 6.3 and 6.4) use the current repository. The Overcooked study (Section 6.2) uses the earlier full implementation, which includes learned openness, the Gossip Factor and baseline filtering. Results from one do not automatically carry over to the other.
+The experiments use two codebases. The toy-world studies (Sections 6.1 and 6.3 to 6.5) use the current repository. The Overcooked study (Section 6.2) uses the earlier full implementation, which includes learned openness, the Gossip Factor and baseline filtering. Results from one do not automatically carry over to the other.
 
 ### 6.1 Does Sharing Work at All? The Needle Maze
 
@@ -238,21 +238,55 @@ Copying several good solutions at once can average them into a bad one. We teste
 
 Averaging is a real problem when agents only copy, and labels fix it. Once PPO trains alongside copying, most agents settle on one route and ignore the label: 3 of 96 followed it. Teaching the labels first and starting PPO afterwards kept both strategies, with 87 of 96 agents following their label. That arm trains for twice as many steps in total, and was designed after seeing the earlier results on the same seeds.
 
-### 6.5 Limitations
+### 6.5 Learned or Fixed Openness?
+
+We compared fixed settings of ω with three versions of the uncertainty rule of Section 4.1. The sharing was otherwise identical, including the reward filter.
+
+- **As written:** ω starts at 0.5, stays within [0.05, 0.75] and moves 0.01 logits per meeting.
+- **Faster:** the same, moving 0.1 logits per meeting.
+- **Open start:** moves 0.1 logits per meeting, starts at 0.9 and has an upper limit of 0.95.
+
+The five conditions are the needle maze without a saboteur, with agents that forget everything halfway, and with each of two saboteurs arriving halfway, plus a 9x9 trap maze, where the route that works for half the agents is deadly for the other half. Each has 16 seeds. Success averaged over training was chosen as the main measure before the main runs, and the two faster rules were set after one trial run on a separate seed.
+
+The comparison was run at two imitation learning rates, because the default rate at ω = 1 rose from 0.001 to 0.004 during the work, which makes the same ω four times as strong. The other maze studies in this paper use 0.001.
+
+*Table 7. Success averaged over the five conditions. For fixed ω, the best setting for each column is shown, with its value.*
+
+| | Rate 0.004, over training (main measure) | Rate 0.004, at the end | Rate 0.001, over training | Rate 0.001, at the end |
+|---|---|---|---|---|
+| Best fixed ω | 60% (1.0) | 61% (0.2) | 44% (1.0) | 68% (0.5) |
+| Learned, as written | 53% | 53% | 30% | 72% |
+| Learned, faster | 65% | 88% | 36% | 88% |
+| Learned, open start | 60% | 57% | 50% | 88% |
+
+For the comparisons below, the best fixed setting was picked on half of the seeds and compared on the other half. Intervals are 95% bootstrap intervals. Results are at the current rate of 0.004 unless stated.
+
+- **The rule as written lost on the main measure** at both rates, by 8 points (4 to 11) and 16 points (12 to 20). It had too few meetings to move far. No agent rose above 0.56, so the 0.75 limit never applied.
+- **A faster rule won, but which one depended on the rate.** At 0.004 the faster rule won by 3 points (1 to 6) over training and 26 points (25 to 28) at the end, and the open start did not win. At 0.001 it was the open start that won on the main measure.
+- **The gain comes entirely from late saboteurs.** Agents close once their value estimates settle, so a later attack does less damage: 93% and 90% at the end, against at most 43% and 23% for any fixed setting. Averaged over the other three conditions, a fixed setting was better. In the trap maze it was much better (93% against 65% at the end).
+- **A preset timetable protects equally well against late saboteurs.** Giving every agent the average ω that the faster rule had without a saboteur gave 94% and 90%. Reacting helped only when agents forgot everything (94% against 48%), because the rule opens again and the timetable does not. This control was added after seeing the first results.
+- **Reacting can also backfire.** With the open start, agents that a saboteur had stopped from scoring looked stuck to the rule, which reset ω towards its start and let in more bad advice. That ended at 17%, against 78% for its timetable.
+- **No setting helped against a saboteur present from the start.** Learned or fixed, all scored 0% (8 seeds).
+
+The rule's variance threshold of 0.05 depends on the size of rewards. Rewards here are 0 or 1, while a delivery in Overcooked pays 20, so these results should not be assumed to hold there.
+
+### 6.6 Limitations
 
 - The positive results come from toy worlds with scripted experts, mostly with 3 to 8 seeds.
 - The Overcooked results cover two kitchens, with one setting of each method. Only one of the two favored sharing over the own-experience control.
 - In that control, agents drew on a smaller pool of steps than in the sharing arm, so pool size was not separated from whose steps were copied. The p values are not adjusted for the number of comparisons.
 - The first two Overcooked tests also used the diversity mechanism of Section 5.2, here as a temporary ban on imitation for one agent at a time. Its contribution was not separated out.
 - The poison tests use one saboteur acting alone that misreports its reward. Several working together were not tested.
-- No experiment yet compares learned with fixed openness, or CoffeeShop with PBT or APEX.
+- Learned and fixed openness have been compared only in toy mazes (Section 6.5), and the average there depends on how many of the conditions include a late saboteur.
+- No experiment yet compares CoffeeShop with PBT or APEX.
 
-### 6.6 Data and Code
+### 6.7 Data and Code
 
 - Needle maze: [`results/sharing_checks.md`](results/sharing_checks.md)
 - Copying rate and openness: [`results/openness.md`](results/openness.md)
 - Poison tests and earned trust: [`results/poison_test.md`](results/poison_test.md)
 - Two routes: [`results/two_routes.md`](results/two_routes.md) and [`results/strategies.md`](results/strategies.md)
+- Learned and fixed openness: [`results/learned_openness.md`](results/learned_openness.md)
 - Overcooked: [results by seed](experiments/sharing_comparison/RESULTS.md) and [code](experiments/sharing_comparison/README.md), with the runs of the [first](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53055658180), [second](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53078698347), [third](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53099298911) and [fourth](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53146272608) tests
 
 ---
@@ -265,7 +299,7 @@ The CoffeeShop architecture is targeted at the following benchmark environments:
 - **Crafter:** Long-horizon tech tree progression where sparse rewards (e.g., crafting a Diamond Pickaxe) are rare and require sustained multi-step planning. No scored comparison yet.
 - **Overcooked-AI:** Coordinating adaptive strategies with varying peer capability levels, testing the Gossip Factor and Learned Openness mechanisms in a cooperative setting. Partly done (Section 6.2).
 
-Planned ablations include: (a) fixed ω vs. learned ω, (b) global priority vs. per-agent baseline filtering, (c) with/without Gossip Factor, and (d) CoffeeShop vs. PBT and APEX baselines on sample efficiency and final performance. Section 6.3 covers (b) and (c) only in a toy world under attack. Results will be reported over at least five seeds, although the spread in Section 6.2 shows that five are too few to detect moderate effects in Overcooked.
+Planned ablations include: (a) fixed ω vs. learned ω, (b) global priority vs. per-agent baseline filtering, (c) with/without Gossip Factor, and (d) CoffeeShop vs. PBT and APEX baselines on sample efficiency and final performance. Section 6.5 covers (a) and Section 6.3 covers (b) and (c), only in toy worlds. Results will be reported over at least five seeds, although the spread in Section 6.2 shows that five are too few to detect moderate effects in Overcooked.
 
 ---
 
@@ -273,7 +307,7 @@ Planned ablations include: (a) fixed ω vs. learned ω, (b) global priority vs. 
 
 CoffeeShop proposes a selective social experience sharing mechanism for multi-agent RL in sparse-reward environments. The architecture synthesizes established components — prioritized replay (Schaul et al., 2015), distributed actor-learner design (APEX, IMPALA), and population diversity maintenance (PBT, QD-RL) — and contributes two targeted mechanisms: Learned Openness (ω) as a demand-driven, uncertainty-conditioned receptivity gate, and the Gossip Factor (η) as a population-level sharing suppressor during collective regression.
 
-The first experiments give a mixed picture. Sharing can transfer a skill that agents could not find alone, provided that it passes on the whole route to a success and that openness is high enough for the training time available. In Overcooked, sharing whole routes helped in the kitchen that requires cooperation, while in the other kitchen agents did far better relearning from their own experience. The reward filter and the Gossip Factor did not reliably protect the population from a bad agent. Judging peers by whether copying them pays off worked better, at a cost on slow-to-learn skills. The primary empirical claim — that selection-based off-policy gating outperforms fixed-rate sharing and importance-sampling correction in sparse-reward domains — remains to be validated by the study outlined in Section 7.
+The first experiments give a mixed picture. Sharing can transfer a skill that agents could not find alone, provided that it passes on the whole route to a success and that openness is high enough for the training time available. In Overcooked, sharing whole routes helped in the kitchen that requires cooperation, while in the other kitchen agents did far better relearning from their own experience. The reward filter and the Gossip Factor did not reliably protect the population from a bad agent. Judging peers by whether copying them pays off worked better, at a cost on slow-to-learn skills. Learned openness beat the best fixed setting in toy mazes only after speeding it up, and only because it limits late attacks, which a preset timetable also does. The primary empirical claim — that selection-based off-policy gating outperforms fixed-rate sharing and importance-sampling correction in sparse-reward domains — therefore has limited support so far, and remains to be validated in larger domains by the study outlined in Section 7.
 
 ---
 
