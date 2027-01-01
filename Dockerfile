@@ -12,23 +12,29 @@
 #     -v /path/to/sa.json:/secrets/sa.json:ro \
 #     coffeeshop-train env=nethack gcs.bucket=my-bucket run.steps=1000000000
 
-FROM pytorch/pytorch:2.2.0-cuda12.1-cudnn8-runtime
+FROM pytorch/pytorch:2.13.0-cuda12.6-cudnn9-runtime
 
 # ── System dependencies ───────────────────────────────────────────────────────
 # NLE (NetHack Learning Environment) compiles a NetHack binary at pip-install
 # time and needs cmake, bison, flex, and ncurses headers.
 RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential \
         cmake \
         bison \
         flex \
         make \
         libncurses5-dev \
         libncursesw5-dev \
+        libbz2-dev \
         git \
         ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /workspace
+
+# This base image uses Ubuntu's own Python, where pip refuses to install
+# system-wide unless told to.
+ENV PIP_BREAK_SYSTEM_PACKAGES=1
 
 # ── Python dependencies ───────────────────────────────────────────────────────
 # Copy only the dependency manifest first so this layer is cached as long as
