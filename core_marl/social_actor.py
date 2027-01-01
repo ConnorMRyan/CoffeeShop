@@ -58,3 +58,23 @@ class SocialActor:
             loss = self.agent.behavior_cloning_update(self.id, obs_batch, act_batch, current_omega)
             return loss
         return torch.tensor(0.0, device=obs_batch.device)
+
+    def imitate(self, obs_batch: torch.Tensor, act_batch: torch.Tensor) -> float:
+        """Take one imitation step whose size is proportional to openness.
+
+        Openness sets the step size rather than only the loss, because Adam
+        rescales gradients and would cancel a factor on the loss.
+        """
+        opt = getattr(self.agent, "bc_optimizer", None)
+        if opt is None:
+            return 0.0
+        opt.zero_grad(set_to_none=True)
+        loss = self.incorporate_shared_experience(obs_batch, act_batch)
+        loss.backward()
+        for group in opt.param_groups:
+            group["lr"] = self.agent.config.bc_lr * self.get_omega()
+        opt.step()
+        if self.config.omega_learnable:
+            self.optimizer.step()
+            self.optimizer.zero_grad(set_to_none=True)
+        return loss.item()

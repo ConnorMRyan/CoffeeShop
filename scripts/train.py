@@ -13,7 +13,6 @@ from envs import SocialEnvWrapper
 import numpy as np
 import torch
 import torch.distributed as dist
-from einops import rearrange, reduce
 
 # Lazy imports to keep optional deps optional
 
@@ -57,6 +56,9 @@ def make_env(name: str, params: Dict[str, Any], seed: Optional[int] = None) -> S
     elif name == "aisaac":
         from envs.aisaac.wrapper import AIsaacWrapper
         env = AIsaacWrapper(**params)
+    elif name == "needle":
+        from envs.needle.wrapper import NeedleWrapper
+        env = NeedleWrapper(**params)
     else:
         raise ValueError(f"Unknown env name: {name}")
     
@@ -135,20 +137,23 @@ def main(cfg: DictConfig) -> None:
     )
     mediator = CoffeeShopMediator(env, config=mediator_cfg)
 
-    # 2. Build base agent
+    # 2. Build one agent, with its own network, per agent ID
     # Pass obs_dim explicitly so Dict obs spaces (e.g. NLE) use the wrapper's
     # pre-computed encoding dimension rather than guessing from the raw obs_space.
-    base_agent = make_agent(
-        cfg.agent.name, env.obs_space, env.act_space,
-        distributed=(world_size > 1),
-        obs_dim=getattr(env, "obs_dim", None),
-        agent_cfg=cfg.get("agent", None),
-    )
+    agents = {
+        aid: make_agent(
+            cfg.agent.name, env.obs_space, env.act_space,
+            distributed=(world_size > 1),
+            obs_dim=getattr(env, "obs_dim", None),
+            agent_cfg=cfg.get("agent", None),
+        )
+        for aid in mediator.agent_ids
+    }
     
     # Wrap in SocialActors
     actors = {
-        aid: SocialActor(base_agent, SocialActorConfig(id=aid, omega_init=0.1, omega_learnable=False))
-        for aid in mediator.agent_ids
+        aid: SocialActor(agent, SocialActorConfig(id=aid, omega_init=0.1, omega_learnable=False))
+        for aid, agent in agents.items()
     }
     
     metrics = Metrics()
@@ -174,8 +179,13 @@ def main(cfg: DictConfig) -> None:
     if resume_ckpt is not None:
         log.info({"msg": f"Resuming from checkpoint: {resume_ckpt}"})
         ckpt = checkpointer.load(resume_ckpt)
-        base_agent.model.load_state_dict(ckpt["model"])
-        base_agent.optimizer.load_state_dict(ckpt["optimizer"])
+        for aid, agent in agents.items():
+            # Older checkpoints hold one network for everyone: start each agent from it
+            saved = ckpt["agents"][aid] if "agents" in ckpt else ckpt
+            agent.model.load_state_dict(saved["model"])
+            agent.optimizer.load_state_dict(saved["optimizer"])
+            if "bc_optimizer" in saved:
+                agent.bc_optimizer.load_state_dict(saved["bc_optimizer"])
         mediator.critic.load_state_dict(ckpt["mediator_critic"])
         mediator.optimizer.load_state_dict(ckpt["mediator_optimizer"])
         resume_step = int(ckpt["step"])
@@ -225,7 +235,7 @@ def main(cfg: DictConfig) -> None:
         for aid in mediator.agent_ids:
             done = terminated[aid] or truncated[aid]
             if aid in act_info_dict:
-                base_agent.store_transition(
+                agents[aid].store_transition(
                     aid=aid, obs=obs[aid], act=act_info_dict[aid]["action"],
                     reward=rewards[aid], val=act_info_dict[aid]["val"],
                     logp=act_info_dict[aid]["logp"], terminal=done
@@ -233,69 +243,41 @@ def main(cfg: DictConfig) -> None:
 
         # 4. Trigger PPO Update
         if (t + 1) % cfg.run.horizon == 0:
-            last_vals = {}
-            for aid, single_obs in obs.items():
-                o = torch.as_tensor(single_obs, dtype=torch.float32, device=base_agent.device)
+            for aid, agent in agents.items():
+                o = torch.as_tensor(obs[aid], dtype=torch.float32, device=agent.device)
                 with torch.no_grad():
-                    _, val = base_agent.model(o)
-                    last_vals[aid] = val.item()
-
-            update_metrics = base_agent.update(last_vals=last_vals)
-            metrics.update(update_metrics)
+                    _, val = agent.model(o)
+                metrics.update(agent.update(last_vals={aid: val.item()}))
 
             # Sync model parameters across ranks after each PPO update.
             # We avoid DDP hooks (which break BC backward); sync param data instead.
             if world_size > 1:
-                for param in base_agent.model.parameters():
-                    dist.all_reduce(param.data, op=dist.ReduceOp.AVG)
+                for agent in agents.values():
+                    for param in agent.model.parameters():
+                        dist.all_reduce(param.data, op=dist.ReduceOp.AVG)
 
         # 5. The Meeting (Asynchronous Social Sharing)
         if (t + 1) % current_meeting_interval == 0:
             batch_to_share = local_buffer.export()
             local_buffer.clear()
 
-            td_errors, critic_loss = mediator.evaluate_and_prioritize(batch_to_share)
+            steps, ratings, critic_loss = mediator.rate_experience(batch_to_share)
             metrics.update({"mediator_critic_loss": critic_loss})
+            shared_buffer.add(ratings, timestamp=t, batch=steps)
 
-            if td_errors.numel() > 0:
-                num_agents = len(mediator.agent_ids)
-                if td_errors.numel() == len(batch_to_share.observations) * num_agents:
-                    priorities = reduce(td_errors, '(t a) -> t', 'max', a=num_agents).detach().cpu().tolist()
-                else:
-                    priorities = td_errors.detach().cpu().tolist()
-                shared_buffer.add(priorities, timestamp=t, batch=batch_to_share)
-
-                distillation_batch = shared_buffer.sample_top(current_time=t, n=32)
-
-                flat_obs, flat_acts = [], []
-                for b_t in range(len(distillation_batch.observations)):
-                    for aid in mediator.agent_ids:
-                        if aid in distillation_batch.observations[b_t]:
-                            flat_obs.append(distillation_batch.observations[b_t][aid])
-                            flat_acts.append(distillation_batch.actions[b_t][aid])
-
-                if flat_obs:
-                    t_obs = torch.as_tensor(np.stack(flat_obs), dtype=torch.float32, device=base_agent.device)
-                    t_act = torch.as_tensor(np.stack(flat_acts), dtype=torch.long, device=base_agent.device)
-
-                    bc_losses = {}
-                    base_agent.optimizer.zero_grad(set_to_none=True)
-
-                    for aid, actor in actors.items():
-                        loss = actor.incorporate_shared_experience(t_obs, t_act)
-                        loss.backward()
-                        bc_losses[f"{aid}_bc_loss"] = loss.item()
-                        bc_losses[f"{aid}_omega"] = actor.get_omega()
-
-                    base_agent.optimizer.step()
-                    base_agent.optimizer.zero_grad(set_to_none=True)
-
-                    for aid, actor in actors.items():
-                        if actor.config.omega_learnable:
-                            actor.optimizer.step()
-                            actor.optimizer.zero_grad(set_to_none=True)
-
-                    metrics.update(bc_losses)
+            for _ in range(cfg.run.get("imitation_steps", 8)):
+                picked = shared_buffer.sample(n=32)
+                if not picked.observations:
+                    break  # nothing went better than expected yet
+                flat_obs = np.stack([o for row in picked.observations for o in row.values()])
+                flat_acts = np.stack([a for row in picked.actions for a in row.values()])
+                for aid, actor in actors.items():
+                    device = actor.agent.device
+                    loss = actor.imitate(
+                        torch.as_tensor(flat_obs, dtype=torch.float32, device=device),
+                        torch.as_tensor(flat_acts, dtype=torch.long, device=device),
+                    )
+                    metrics.update({f"{aid}_bc_loss": loss, f"{aid}_omega": actor.get_omega()})
 
         # ── Logging ──────────────────────────────────────────────────────────
         metrics.update({"reward": sum(rewards.values())})
@@ -312,8 +294,14 @@ def main(cfg: DictConfig) -> None:
         if is_main_process and (t + 1) % checkpoint_interval == 0:
             checkpointer.save(
                 {
-                    "model":             base_agent.model,
-                    "optimizer":         base_agent.optimizer,
+                    "agents": {
+                        aid: {
+                            "model":        agent.model.state_dict(),
+                            "optimizer":    agent.optimizer.state_dict(),
+                            "bc_optimizer": agent.bc_optimizer.state_dict(),
+                        }
+                        for aid, agent in agents.items()
+                    },
                     "mediator_critic":   mediator.critic,
                     "mediator_optimizer": mediator.optimizer,
                     "step":              t + 1,

@@ -12,6 +12,9 @@ today's sharing, with or without a label.
 
 ![Success by world and kind of sharing](two_routes.png)
 
+*"Today's sharing" on this page means the sharing before the fixes in
+[sharing_checks.md](sharing_checks.md).*
+
 ## Setup
 
 Three small worlds, each with a left and a right route of equal length. The only

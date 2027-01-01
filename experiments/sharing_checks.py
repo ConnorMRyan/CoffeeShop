@@ -2,8 +2,7 @@
 
 One scripted oracle knows the safe path through ``envs/needle``. Three blind PPO
 agents, each with its own network, almost never find the exit by chance. Sharing
-goes through the real parts: ``CoffeeShopMediator.evaluate_and_prioritize``, then
-``SharedExperienceBuffer.sample_top``, then ``SocialActor`` imitation.
+goes through the real mediator, buffer and imitation code.
 
 Scenarios:
 
@@ -12,9 +11,13 @@ Scenarios:
 - ``poisoned``: as ``oracle``, plus a saboteur that reports a reward of 5 for the
                 wrong move in every cell.
 
-Steps to imitate are picked in one of two ways. ``top`` is ``sample_top``, which
-is what scripts/train.py uses. ``random`` is a control: the same buffer, but 32
-steps drawn at random, to show whether the picking is what matters.
+Three ways to share:
+
+- ``better``: what scripts/train.py does now. Steps are rated by how much better
+              things went than expected, drawn in proportion to that, and
+              imitated with a step size set by openness.
+- ``top``:    what it did before: the 32 most surprising steps.
+- ``random``: a control for ``top``: the same buffer, but 32 steps at random.
 
     python experiments/sharing_checks.py --out results/sharing_checks.json
 """
@@ -43,7 +46,7 @@ from envs.needle.wrapper import PATH, PATH_ACTIONS, NeedleWrapper, cell_obs  # n
 from utils.diversity import calculate_population_diversity  # noqa: E402
 
 SCENARIOS = ("all", "oracle", "poisoned")
-PICKS = ("top", "random")
+PICKS = ("better", "top", "random")
 ORACLE = "agent_0"
 CELLS = np.stack([cell_obs(c) for c in PATH[:-1]])
 MOVES = np.array(PATH_ACTIONS)
@@ -80,8 +83,22 @@ def run(scenario: str, pick: str, omega: float, seed: int, steps: int, clone_ste
     cells, moves = torch.as_tensor(CELLS), torch.as_tensor(MOVES)
 
     def share(batch: ExperienceBatch, t: int) -> None:
+        if pick == "better":
+            steps_, ratings, _ = mediator.rate_experience(batch)
+            shared.add(ratings, t, steps_)
+            return
         td, _ = mediator.evaluate_and_prioritize(batch)
         shared.add(td.view(len(batch.observations), -1).amax(1).tolist(), t, batch)
+
+    def choose(t: int):
+        if pick == "random":
+            chosen = np.random.choice(len(shared), 32, replace=False)
+            rows = [shared._storage[i].data[:2] for i in chosen]
+        else:
+            got = shared.sample(32) if pick == "better" else shared.sample_top(t, 32)
+            rows = list(zip(got.observations, got.actions))
+        return (torch.as_tensor(np.stack([v for d, _ in rows for v in d.values()])),
+                torch.as_tensor([v for _, d in rows for v in d.values()]))
 
     obs, _ = env.reset()
     recent, curve, wins, episodes = ExperienceBatch(), [], 0, 0
@@ -110,16 +127,14 @@ def run(scenario: str, pick: str, omega: float, seed: int, steps: int, clone_ste
         recent = ExperienceBatch()
         if scenario == "poisoned":
             share(poison(), t)
-        if pick == "top":
-            top = shared.sample_top(t, 32)
-            rows = list(zip(top.observations, top.actions))
-        else:
-            chosen = np.random.choice(len(shared), 32, replace=False)
-            rows = [shared._storage[i].data[:2] for i in chosen]
-        o = torch.as_tensor(np.stack([v for d, _ in rows for v in d.values()]))
-        u = torch.as_tensor([v for _, d in rows for v in d.values()])
-        for a, actor in actors.items():
-            for _ in range(clone_steps):
+        for k in range(clone_steps):
+            # The old sharing used one batch per meeting; the new one draws each time
+            if k == 0 or pick == "better":
+                o, u = choose(t)
+            for a, actor in actors.items():
+                if pick == "better":
+                    actor.imitate(o, u)
+                    continue
                 agents[a].optimizer.zero_grad(set_to_none=True)
                 actor.incorporate_shared_experience(o, u).backward()
                 agents[a].optimizer.step()
@@ -152,14 +167,15 @@ def main() -> None:
     p.add_argument("--scenarios", nargs="+", default=SCENARIOS, choices=SCENARIOS)
     p.add_argument("--picks", nargs="+", default=PICKS, choices=PICKS)
     p.add_argument("--omegas", nargs="+", type=float, default=[0.0, 0.2, 0.8])
-    p.add_argument("--clone-steps", nargs="+", type=int, default=[1, 8], help="scripts/train.py does 1")
+    p.add_argument("--clone-steps", nargs="+", type=int, default=[1, 8], help="imitation steps per meeting; scripts/train.py now does 8, it used to do 1")
     p.add_argument("--seeds", type=int, default=3)
     p.add_argument("--steps", type=int, default=10_240)
     p.add_argument("--workers", type=int, default=os.cpu_count())
     p.add_argument("--out", type=Path)
     a = p.parse_args()
     jobs = [dict(scenario=s, pick=k, omega=w, seed=i, steps=a.steps, clone_steps=c)
-            for i, s, k, c, w in itertools.product(range(a.seeds), a.scenarios, a.picks, a.clone_steps, a.omegas)]
+            for i, s, k, c, w in
+            itertools.product(range(a.seeds), a.scenarios, a.picks, a.clone_steps, a.omegas)]
     began = time.time()
     with mp.get_context("spawn").Pool(a.workers) as workers:
         rows = list(workers.imap_unordered(_job, jobs))

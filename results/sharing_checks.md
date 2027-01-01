@@ -2,10 +2,51 @@
 
 Quick CPU checks to run before spending GPU time on Crafter or Overcooked.
 
-**Verdict: not ready for a big run.** Blind agents almost never learn the way out from
-today's sharing, at any openness. The plumbing itself works: with the same buffer
-and the same imitation step, they reach the exit 98% of the time once shared steps
-are picked at random instead of by surprise.
+**Verdict: clean sharing now works; poisoned sharing does not.** The first round of
+checks found that blind agents almost never learned from shared experience. After the
+fixes below, they go from 0% to 98% in a maze they can't solve by chance. One bad
+agent can still take over what everyone learns, so treat that as open before any run
+where agents may share misleading rewards.
+
+## After the fixes
+
+Chance of a blind agent reaching the exit after 10,240 steps, mean of 3 seeds, with 8
+imitation steps per meeting:
+
+| What is shared | Openness 0 | 0.2 | 0.8 |
+|---|---|---|---|
+| Oracle's steps, before | 0% | 0% | 0% |
+| Oracle's steps, now | 0% | 9% | 98% |
+| Everyone's steps, before | 0% | 0% | 1% |
+| Everyone's steps, now | 0% | 6% | 98% |
+| Oracle's steps plus poison, now | 0% | 0% | 0% |
+
+- **Picking.** A step is now rated by how much better things went from there on than
+  the critic expected, and drawn in proportion to that (`rate_experience` and
+  `SharedExperienceBuffer.sample`). The whole way to a success gets credit, and steps
+  that led to a letdown get none. With everyone's steps shared, every move imitated in
+  the last meeting was a correct one.
+- **Openness.** It now sets the size of the imitation step, through an optimizer of its
+  own. At 0 nothing moves. Lower openness is slower, not stuck: with 30,720 steps, 0.2
+  reached 99% on both of 2 seeds. The default of 0.1 reached 33% on one and 0% on the other.
+- **Eviction.** A full buffer now drops the memory worth least today, age included.
+- **Separate networks.** `scripts/train.py` gives each agent its own network. Older
+  checkpoints still load: every agent starts from the saved one.
+- **Imitation steps.** `scripts/train.py` now does 8 per meeting (`run.imitation_steps`),
+  up from 1. One step per meeting stayed at 0% in this maze.
+
+Still open:
+
+- **Poison.** A saboteur's claimed reward of 5 beats the real reward of 1, so nearly all
+  imitated moves are bad. That needs the reward filter and gossip dampener.
+- **Learned openness** can still only fall. It needs a rule for when to rise, such as the
+  uncertainty rule in `COFFEESHOP.MD`. It is off by default.
+- **Before the first success,** small errors in the critic's estimates still get shared
+  as if they were good news.
+
+The rest of this page is the first round, which describes the code before the fixes.
+
+## First round: what the checks found
 
 | Check | Result |
 |---|---|
@@ -19,14 +60,13 @@ are picked at random instead of by surprise.
 | Needle maze: success jumps above openness 0 | **Fail** (passes with random picking) |
 | Teacher and student: imitation loss falls steadily | **Fail** (passes with random picking) |
 | No NaN or runaway values when mixed with PPO | Pass, in all 108 runs |
-| Poison drags down today's sharing | Confirmed |
+| Poison drags down sharing | Confirmed |
 | Filtering or dampening limits the poison | Not run: neither exists in the code yet |
 
-The failing checks that are unit tests are in `tests/test_sharing_plumbing.py`,
-marked as known gaps. The suite will fail when one is fixed, as a reminder to
-remove its mark.
+The unit checks are in `tests/test_sharing_plumbing.py`. Only learned openness still
+fails there, marked as an expected failure.
 
-## What is broken
+## What was broken
 
 **1. Only the last step of a success gets shared.** `sample_top` picks the 32 most
 surprising steps. The step that earns the reward is always the most surprising, so
@@ -56,14 +96,14 @@ imitation steps per meeting:
 
 | What is shared | Picked by | Openness 0 | 0.2 | 0.8 |
 |---|---|---|---|---|
-| Oracle's steps | Surprise (today) | 0% | 0% | 0% |
+| Oracle's steps | Surprise | 0% | 0% | 0% |
 | Oracle's steps | Random (control) | 0% | 98% | 99% |
-| Everyone's steps, as in `train.py` | Surprise (today) | 0% | 0% | 1% |
+| Everyone's steps, as in `train.py` | Surprise | 0% | 0% | 1% |
 | Everyone's steps, as in `train.py` | Random (control) | 0% | 27% | 56% |
-| Oracle's steps plus poison | Surprise (today) | 0% | 0% | 0% |
+| Oracle's steps plus poison | Surprise | 0% | 0% | 0% |
 | Oracle's steps plus poison | Random (control) | 0% | 82% | 66% |
 
-`scripts/train.py` does 1 imitation step per meeting, not 8. At 1, surprise picking
+`scripts/train.py` did 1 imitation step per meeting, not 8. At 1, surprise picking
 still gives 0% everywhere. Random picking of the oracle's steps gives 0% at 0.2 and
 51% at 0.8, so that is too few steps to rely on.
 
@@ -88,13 +128,15 @@ fell from 99% to 66% at openness 0.8.
   they should carry over, but that has not been measured elsewhere.
 - Random picking is a control, not a recommended fix. It works here because the
   oracle never makes a mistake.
-- Each agent has its own network here. `scripts/train.py` gives all agents one shared
-  network, so nothing in it can show one agent learning from another.
 
 ## Run it
 
 ```bash
-pytest tests/test_sharing_plumbing.py                                            # about 20 seconds
-python experiments/sharing_checks.py --scenarios oracle --clone-steps 8 --seeds 1  # about 30 seconds
-python experiments/sharing_checks.py --out results/sharing_checks.json           # about 10 minutes
+pytest tests/test_sharing_plumbing.py                         # under a minute
+python experiments/sharing_checks.py --picks better --out results/sharing_checks_fixed.json   # about 5 minutes
+python scripts/train.py env=needle run.steps=5000             # the real training script, on CPU
 ```
+
+`sharing_checks_fixed.json` holds the runs after the fixes, `sharing_checks.json` the
+first round. `--picks top random` runs the old ways of sharing, but to reproduce the
+first round exactly, use the commit that added it: eviction has changed since.
