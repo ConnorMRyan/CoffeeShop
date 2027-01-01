@@ -3,6 +3,7 @@ import pytest
 
 from core_marl.trajectory_pool import Trajectory, TrajectoryPool
 from envs.two_routes.wrapper import VARIANTS, TwoRoutesWrapper, demonstrate
+from experiments.two_routes import RouteClassifier, route_taken, run
 from utils.factory import make_env
 
 
@@ -72,3 +73,38 @@ def test_pool_keeps_best_episodes_and_never_drops_a_strategy():
 def test_empty_pool_refuses_to_sample():
     with pytest.raises(ValueError):
         TrajectoryPool().sample(1, np.random.default_rng(0))
+
+
+@pytest.mark.parametrize("variant", VARIANTS)
+def test_route_classifier_recognises_fresh_episodes(variant):
+    env = TwoRoutesWrapper(variant, seed=0)
+    judge = RouteClassifier([(r, demonstrate(env, r)) for r in (0, 1) * 4], variant != "steer", seed=0)
+    assert judge.right(demonstrate(env, 1)) > 0.9
+    assert judge.right(demonstrate(env, 0)) < 0.1
+
+
+def test_route_taken_is_the_side_strayed_to_furthest():
+    assert route_taken([4, 3, 2, 3, 4]) == 0
+    assert route_taken([4, 3, 4, 5, 6, 5]) == 1
+
+
+def _run(arm, **kwargs):
+    return run(**{**dict(variant="fog", arm=arm, seed=0, steps=512, size=5, n_agents=2, omega=0.1, ppo=True), **kwargs})
+
+
+@pytest.mark.parametrize("arm", ["one-teacher", "trust", "trust-mixed", "relabel", "reward", "learned"])
+def test_followup_arms_run(arm):
+    row = _run(arm)
+    assert len(row["sampled"]["right_share"]) == (2 if "trust" in arm or arm == "one-teacher" else 4)
+
+
+def test_trust_teachers_are_demonstrators_or_other_agents():
+    row = _run("trust", ppo=False)
+    for picks in row["teachers"]:
+        assert all(p in (None, "demo_0", "demo_1") for p in picks)  # when only copying, agents don't share
+
+
+def test_seed_only_copies_nothing_after_the_warmup():
+    """With sharing off after the warmup, openness can no longer change anything."""
+    a, b = (_run("tagged", warmup=0, seed_only=True, omega=w)["sampled"] for w in (0.1, 0.9))
+    assert a == b

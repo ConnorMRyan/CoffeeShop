@@ -6,6 +6,7 @@ All runs use the configs in `configs/experiments/`. Metrics are episode reward
 ## Two routes (toy world)
 
 Does sharing get confused by two equally good solutions? See [two_routes.md](two_routes.md).
+How to keep both solutions alive once agents learn from reward: [strategies.md](strategies.md).
 
 ## Sharing sanity checks
 

@@ -105,7 +105,7 @@ action at that moment, including agents that are failing.
 
 ## What to try next
 
-Reward an agent for following its label, so that the strategies survive PPO.
+Done: see [strategies.md](strategies.md). Teaching the labels before PPO starts keeps both strategies.
 
 ## Run it
 
