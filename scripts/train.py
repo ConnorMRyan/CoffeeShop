@@ -185,6 +185,12 @@ def main(cfg: DictConfig) -> None:
     
     metrics = Metrics()
 
+    copy_from = cfg.run.get("copy_from", "everyone")
+    if copy_from not in ("everyone", "self"):
+        raise ValueError(f"run.copy_from must be everyone or self, got {copy_from!r}")
+    if copy_from == "self" and trust:
+        raise ValueError("run.copy_from=self leaves no teacher to trust, so turn mediator.earned_trust off")
+
     # ── Checkpointing ────────────────────────────────────────────────────────
     output_dir = hydra.core.hydra_config.HydraConfig.get().runtime.output_dir
     ckpt_dir = os.path.join(original_cwd, "checkpoints", cfg.run_id)
@@ -333,7 +339,7 @@ def main(cfg: DictConfig) -> None:
                 for aid, actor in actors.items():
                     if trust and teachers[aid] is None:
                         continue
-                    picked = shared_buffer.sample(n=32, min_outcome=mediator.baseline(aid), source=teachers.get(aid),
+                    picked = shared_buffer.sample(n=32, min_outcome=mediator.baseline(aid), source=aid if copy_from == "self" else teachers.get(aid),
                                                   weigh=picker.weigher(aid) if picker else None)
                     if not picked.observations:
                         continue  # nothing shared is worth this agent copying yet
