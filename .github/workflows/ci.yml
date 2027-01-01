@@ -35,6 +35,9 @@ jobs:
 
       - name: Install dependencies
         run: uv sync --all-extras --locked
+        env:
+          # NetHack (nle) has old CMake files that CMake 4 rejects without this
+          CMAKE_POLICY_VERSION_MINIMUM: "3.5"
 
       - name: Run tests (Pytest & Hypothesis)
         run: uv run pytest tests/
