@@ -8,6 +8,9 @@ fixes below, they go from 0% to 98% in a maze they can't solve by chance. One ba
 agent can still take over what everyone learns, so treat that as open before any run
 where agents may share misleading rewards.
 
+The copying rate has since gone up four times, so the default openness of 0.2 now reaches 98%:
+see [openness.md](openness.md).
+
 Later runs switched each fix on and off: the new picking rule does all the work in this maze.
 See [fix_ablation.md](fix_ablation.md).
 

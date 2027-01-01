@@ -91,6 +91,7 @@ def make_agent(name: str, obs_space=None, act_space=None, distributed: bool = Fa
                 update_epochs=agent_cfg.ppo_epochs,
                 minibatch_size=agent_cfg.mini_batch_size,
                 hidden_size=agent_cfg.hidden,
+                bc_lr=agent_cfg.get("bc_lr", PPOConfig.bc_lr),
             )
         # Do NOT wrap in DDP. DDP registers hooks directly on parameter tensors,
         # so any backward (including BC on model.module) fires the allreduce hooks.

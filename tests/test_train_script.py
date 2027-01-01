@@ -42,6 +42,13 @@ def test_training_starts_with_the_committed_settings(tmp_path, world, package):
     assert "Training complete" in _train(tmp_path, 32, world, every=16)
 
 
+def test_copying_rate_is_set_by_openness_times_bc_lr(tmp_path):
+    _train(tmp_path, 256, extra=["agent.bc_lr=0.01", "run.openness=0.5"])
+    ckpt = torch.load(tmp_path / "checkpoints" / "default_run" / "checkpoint_256.pt", weights_only=False)
+    for saved in ckpt["agents"].values():
+        assert saved["bc_optimizer"]["param_groups"][0]["lr"] == pytest.approx(0.005)
+
+
 def test_training_and_resuming_with_earned_trust(tmp_path):
     _train(tmp_path, 256, extra=["mediator.earned_trust=true"])
     assert "Resumed at step 256" in _train(tmp_path, 400, extra=["mediator.earned_trust=true"])

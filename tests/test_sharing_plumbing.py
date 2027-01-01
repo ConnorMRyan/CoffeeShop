@@ -3,11 +3,14 @@
 The expected failure describes something sharing should do but doesn't yet. It is
 strict, so the suite fails as soon as it is fixed and the mark can come off.
 """
+from pathlib import Path
+
 import numpy as np
 import pytest
 import torch
+from omegaconf import OmegaConf
 
-from agents.ppo import PPOAgent
+from agents.ppo import PPOAgent, PPOConfig
 from core_marl import CoffeeShopMediator, SharedExperienceBuffer, SocialActor, SocialActorConfig
 from core_marl.experience_buffer import ExperienceBatch
 from core_marl.mediator import MediatorConfig
@@ -161,3 +164,13 @@ def test_blind_agents_learn_from_everyones_shared_steps():
     assert opened["curve"][-1]["reach"] > 0.5
     assert opened["curve"][-1]["good_moves"] > 0.9
     assert opened["finite"]
+
+
+def test_default_openness_learns_the_maze_in_the_normal_training_length():
+    """The defaults in conf/ must be strong enough to learn from (see results/openness.md)."""
+    root = Path(__file__).resolve().parents[1] / "conf"
+    openness = OmegaConf.load(root / "config.yaml").run.openness
+    bc_lr = float(OmegaConf.load(root / "agent" / "ppo.yaml").bc_lr)
+    assert bc_lr == PPOConfig.bc_lr
+    done = run("all", "better", omega=openness, seed=0, steps=7168, clone_steps=8, bc_lr=bc_lr)
+    assert done["curve"][-1]["reach"] > 0.5
