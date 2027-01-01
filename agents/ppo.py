@@ -69,8 +69,11 @@ class RolloutBuffer:
             "term": MemoryMappedTensor.empty((capacity,), dtype=torch.bool),
         }, batch_size=[capacity])
         self.ptr = 0
+        self.cut_obs: Dict[int, Any] = {}  # step -> what came after it, where an episode was cut short
 
-    def store(self, obs, act, reward, val, logp, terminal):
+    def store(self, obs, act, reward, val, logp, terminal, cut_obs=None):
+        """``terminal`` marks the last step of an episode. If the episode was only cut short, by a time
+        limit say, ``cut_obs`` is the observation after that step, so that what it was still worth counts."""
         if self.ptr >= self.capacity:
             return # Full
         self.data["obs"][self.ptr] = torch.as_tensor(obs)
@@ -79,9 +82,12 @@ class RolloutBuffer:
         self.data["val"][self.ptr] = torch.as_tensor(val)
         self.data["logp"][self.ptr] = torch.as_tensor(logp)
         self.data["term"][self.ptr] = torch.as_tensor(terminal)
+        if cut_obs is not None:
+            self.cut_obs[self.ptr] = cut_obs
         self.ptr += 1
 
-    def get(self, gamma=0.99, lam=0.95, last_val=0.0):
+    def get(self, gamma=0.99, lam=0.95, last_val=0.0, cut_vals: Dict[int, float] | None = None):
+        """``last_val`` is the value of the observation after the last step; ``cut_vals`` of each in ``cut_obs``."""
         # Slice the valid data
         valid_data = self.data[:self.ptr]
         
@@ -90,10 +96,15 @@ class RolloutBuffer:
         vals = np.append(valid_data["val"].numpy(), last_val)
         terms = valid_data["term"].numpy()
         
+        # What the rest of the episode is worth after each step: nothing where it really ended
+        next_vals = vals[1:] * (1 - terms)
+        for t, val in (cut_vals or {}).items():
+            next_vals[t] = val
+
         adv = np.zeros_like(rews)
         last_gae = 0
         for t in reversed(range(self.ptr)):
-            delta = rews[t] + gamma * vals[t+1] * (1 - terms[t]) - vals[t]
+            delta = rews[t] + gamma * next_vals[t] - vals[t]
             adv[t] = last_gae = delta + gamma * lam * (1 - terms[t]) * last_gae
             
         ret = adv + vals[:-1]
@@ -110,6 +121,7 @@ class RolloutBuffer:
 
     def clear(self):
         self.ptr = 0
+        self.cut_obs.clear()
 
     def __len__(self):
         return self.ptr
@@ -209,10 +221,11 @@ class PPOAgent:
                 dists[aid] = dist.probs.cpu().numpy()
         return dists
 
-    def store_transition(self, aid: str, obs: Any, act: int, reward: float, val: float, logp: float, terminal: bool):
+    def store_transition(self, aid: str, obs: Any, act: int, reward: float, val: float, logp: float, terminal: bool,
+                         cut_obs: Any = None):
         if aid not in self.buffers:
             self.buffers[aid] = RolloutBuffer(capacity=4096, obs_shape=self._obs_shape)
-        self.buffers[aid].store(obs, act, reward, val, logp, terminal)
+        self.buffers[aid].store(obs, act, reward, val, logp, terminal, cut_obs)
 
     def behavior_cloning_update(self, aid: str, obs_batch: torch.Tensor, act_batch: torch.Tensor, omega: Any) -> torch.Tensor:
         """Calculate auxiliary distillation loss."""
@@ -234,6 +247,15 @@ class PPOAgent:
                 part = slice(i, min(i + 512, len(buf)))
                 buf.data["val"][part] = self.model.critic(buf.data["obs"][part].to(self.device)).squeeze(-1).cpu()
 
+    def _cut_values(self, buf: RolloutBuffer) -> Dict[int, float]:
+        """What the critic expected after each step where an episode was cut short."""
+        if not buf.cut_obs:
+            return {}
+        obs = torch.stack([torch.as_tensor(o, dtype=torch.float32) for o in buf.cut_obs.values()])
+        with torch.no_grad():
+            vals = torch.cat([self.model.critic(part.to(self.device)).squeeze(-1).cpu() for part in obs.split(512)])
+        return dict(zip(buf.cut_obs, vals.tolist()))
+
     def update(self, last_vals: Dict[str, float] | None = None, generator: torch.Generator | None = None) -> Dict[str, float]:
         """Perform a training update from accumulated buffers.
         
@@ -250,7 +272,7 @@ class PPOAgent:
             
             # Use last_vals for bootstrapping if provided, otherwise 0
             last_val = last_vals.get(aid, 0.0) if last_vals else 0.0
-            data = buf.get(self.config.gamma, self.config.lam, last_val=last_val)
+            data = buf.get(self.config.gamma, self.config.lam, last_val=last_val, cut_vals=self._cut_values(buf))
             
             # Per-agent advantage normalization
             adv = data['adv']

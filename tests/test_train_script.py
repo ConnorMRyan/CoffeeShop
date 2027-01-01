@@ -82,6 +82,20 @@ def test_copying_only_from_yourself(tmp_path):
     assert all(owners in ("[]", f"['{source}']") for source, owners in copied)
 
 
+def test_only_episodes_cut_by_a_time_limit_count_what_came_next(tmp_path):
+    (tmp_path / "sitecustomize.py").write_text(
+        "from agents.ppo import RolloutBuffer as B\n"
+        "store = B.store\n"
+        "def spy(self, obs, act, reward, val, logp, terminal, cut_obs=None):\n"
+        "    print('STORED', bool(terminal), cut_obs is not None, flush=True)\n"
+        "    store(self, obs, act, reward, val, logp, terminal, cut_obs)\n"
+        "B.store = spy\n")
+    for extra, expected in (((), {"False False", "True False"}),  # wrong steps really end the episode
+                            (("+env.on_mistake=back", "+env.max_steps=10"), {"False False", "True True"})):
+        printed = _train(tmp_path, 64, every=32, extra=extra, path=[tmp_path])
+        assert {line.split(" ", 1)[1] for line in printed.splitlines() if line.startswith("STORED")} == expected
+
+
 def test_training_and_resuming_with_earned_trust(tmp_path):
     _train(tmp_path, 256, extra=["mediator.earned_trust=true"])
     assert "Resumed at step 256" in _train(tmp_path, 400, extra=["mediator.earned_trust=true"])
