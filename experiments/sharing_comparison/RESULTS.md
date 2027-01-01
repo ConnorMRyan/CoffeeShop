@@ -110,3 +110,51 @@ Limits:
 - `fixed` mostly copied steps that were already rewarded (81% in the second half of a
   10k-step check), so the first two tests do not speak to sharing whole routes.
 - p values are not adjusted for the number of comparisons.
+
+# Fourth test: is it the sharing? 10 seeds each way
+
+Finished 2027-01-01: [runs and curves](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53146272608).
+`own` makes the same number of imitation updates as `paths`, from the agent's own steps only.
+The main measure, chosen beforehand, is whole-run soup score, `paths` against `own`.
+
+| Kitchen | Comparison | Period | First | Second | Difference | 95% bootstrap interval | Permutation p |
+|---|---|---|---|---|---|---|---|
+| forced_cooperation | `paths` minus `own` | first quarter | 1.9 | 2.5 | -0.6 | -3.6 to +1.9 | 0.708 |
+| forced_cooperation | `paths` minus `own` | whole run | 58.6 | 33.4 | +25.2 | +17.5 to +34.0 | <0.001 |
+| forced_cooperation | `paths` minus `own` | last 10% | 109.1 | 57.5 | +51.5 | +42.0 to +65.1 | <0.001 |
+| forced_cooperation | `own` minus `baseline` | first quarter | 2.5 | 5.5 | -3.0 | -7.2 to +1.4 | 0.197 |
+| forced_cooperation | `own` minus `baseline` | whole run | 33.4 | 31.4 | +2.0 | -8.4 to +12.7 | 0.713 |
+| forced_cooperation | `own` minus `baseline` | last 10% | 57.5 | 46.1 | +11.4 | -4.8 to +27.2 | 0.230 |
+| cramped_room | `paths` minus `own` | first quarter | 2.8 | 72.5 | -69.7 | -83.7 to -53.7 | <0.001 |
+| cramped_room | `paths` minus `own` | whole run | 65.7 | 135.2 | -69.5 | -79.4 to -58.8 | <0.001 |
+| cramped_room | `paths` minus `own` | last 10% | 151.9 | 163.8 | -11.9 | -20.6 to -2.4 | 0.027 |
+| cramped_room | `own` minus `baseline` | first quarter | 72.5 | 34.6 | +37.9 | +21.2 to +52.8 | 0.001 |
+| cramped_room | `own` minus `baseline` | whole run | 135.2 | 57.0 | +78.2 | +67.8 to +87.1 | <0.001 |
+| cramped_room | `own` minus `baseline` | last 10% | 163.8 | 68.6 | +95.2 | +82.6 to +105.9 | <0.001 |
+
+Whole-run soup score of `own` by seed (the other arms are above):
+
+| Seed | forced_cooperation | cramped_room |
+|---|---|---|
+| 0 | 30.7 | 144 |
+| 1 | 37.7 | 128.2 |
+| 2 | 25 | 146.3 |
+| 3 | 48.1 | 114 |
+| 4 | 46.5 | 142.5 |
+| 5 | 30.3 | 105 |
+| 6 | 46 | 137.2 |
+| 7 | 36.8 | 148.5 |
+| 8 | 2.3 | 145.7 |
+| 9 | 30.6 | 140.7 |
+| **Mean** | **33.4** | **135.2** |
+
+The answer depends on the kitchen:
+
+- `forced_cooperation`: sharing beat learning from own steps, and own steps alone gave
+  no clear benefit over the baseline. The extra updates do not explain the gain there.
+- `cramped_room`: the reverse. Own steps beat sharing throughout, so the gain of `paths`
+  over the baseline in the third test is not evidence for sharing.
+
+Limits: two kitchens and one setting of each method. The `own` pool holds one agent's
+rollouts and the `paths` pool three, so pool size differs along with whose steps they are.
+Why the kitchens differ was not tested. p values are not adjusted for the number of comparisons.
