@@ -1,0 +1,21 @@
+name: Look inside the Crafter runs
+on:
+  push:
+    branches: ["claude/project-thread-1xkujh"]
+    paths: [".github/workflows/crafter-explain.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  explain:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with: { python-version: "3.12" }
+      - run: uv sync --extra crafter --locked
+      - uses: actions/download-artifact@v4
+        with: { run-id: 53205676548, github-token: "${{ github.token }}", path: checkpoints, merge-multiple: true }
+      - run: ls checkpoints | head; echo "SCORES $(tr -d '\n' < checkpoints/scores.json)"
+      - run: echo "INSIDE $(uv run --no-sync python -W ignore experiments/crafter_sharing.py explain checkpoints 2>/dev/null | tail -1)"

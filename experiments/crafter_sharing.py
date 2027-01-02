@@ -6,6 +6,7 @@
 
     python experiments/crafter_sharing.py train --group sharing --seed 0 --steps 1000000
     python experiments/crafter_sharing.py score checkpoints --steps 1000000 --out results/crafter_sharing.json
+    python experiments/crafter_sharing.py explain checkpoints --steps 1000000
 
 ``.github/workflows/crafter.yml`` trains every group and seed on GitHub's machines.
 
@@ -87,6 +88,51 @@ def report(runs: dict, steps: int) -> str:
     return "\n".join(lines) + "\n"
 
 
+def curve(episodes: list, steps: int, bins: int = 20) -> list:
+    """Score, reward and length of the episodes that ended in each stretch of the run."""
+    out = []
+    for i in range(bins):
+        some = [e for e in episodes if i * steps < e["step"] * bins <= (i + 1) * steps]
+        out.append({"score": crafter_score(some, ACHIEVEMENTS), **{k: float(np.mean([e[k] for e in some])) for k in ("return", "length")}})
+    return out
+
+
+def look_inside(run: Path, steps: int, play: int = 1500) -> dict:
+    """How alike the four agents of a finished run are, and how sure of their actions. Chosen after seeing the scores.
+
+    Each agent plays ``play`` steps. Then all four say what they'd do on the same sample of everyone's screens.
+    """
+    import polars as pl
+    import torch
+
+    from envs.crafter.wrapper import IMAGE_SHAPE, CrafterWrapper, _encode
+    from models.common import ImageNet
+    torch.set_num_threads(1)
+    torch.manual_seed(0)
+    saved = torch.load(next(run.glob("checkpoint_*.pt")), map_location="cpu", weights_only=False)["agents"]
+    actors = {}
+    for aid, agent in saved.items():
+        weights = {k.removeprefix("actor."): v for k, v in agent["model"].items() if k.startswith("actor.")}
+        actors[aid] = ImageNet(IMAGE_SHAPE, weights["net.1.weight"].shape[0], 17)
+        actors[aid].load_state_dict(weights)
+    env = CrafterWrapper(num_agents=len(actors), seed=999, parallel=False)  # worlds that no run trained in
+    env.reset()
+    env.play_ahead(actors, play)
+    screens = torch.stack([_encode(row[2][0]) for rows in env._played.values() for row in list(rows)[::10]])
+    with torch.inference_mode():
+        probs = torch.stack([actor(screens).softmax(-1) for actor in actors.values()])
+    entropy = -(probs * probs.clamp_min(1e-12).log()).sum(-1).mean().item()
+    pairs = [(probs[i] - probs[j]).abs().sum(-1).mean().item() / 2 for i, j in itertools.combinations(range(len(probs)), 2)]
+    metrics = pl.read_parquet(run / "metrics_rank0.parquet")
+    copying = [metrics[c].drop_nulls().drop_nans().to_numpy() for c in metrics.columns if c.endswith("_bc_loss")]
+    return {
+        "entropy": entropy,
+        "disagreement": float(np.mean(pairs)),
+        "copying_loss": [float(np.mean([part.mean() for part in parts])) for parts in zip(*(np.array_split(c, 4) for c in copying))],
+        "curve": curve(read_episodes(run / "episodes.jsonl"), steps),
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -98,6 +144,11 @@ def main() -> None:
     score.add_argument("folder", type=Path, help="holds crafter-<group>-<seed>/episodes.jsonl")
     score.add_argument("--steps", type=int, default=1_000_000)
     score.add_argument("--out", type=Path)
+    explain = sub.add_parser("explain")
+    explain.add_argument("folder", type=Path, help="as for score, with each run's last checkpoint and metrics")
+    explain.add_argument("--steps", type=int, default=1_000_000)
+    explain.add_argument("--play", type=int, default=1500)
+    explain.add_argument("--out", type=Path)
     args = parser.parse_args()
 
     if args.command == "train":
@@ -105,6 +156,18 @@ def main() -> None:
                    f"run.steps={args.steps}", f"run.seed={args.seed}", f"run.checkpoint_interval={max(1, args.steps // 4)}",
                    *GROUPS[args.group]]
         raise SystemExit(subprocess.run(command).returncode)
+
+    if args.command == "explain":
+        from concurrent.futures import ProcessPoolExecutor
+        from functools import partial
+        folders = sorted(p.parent for p in args.folder.glob("crafter-*/episodes.jsonl"))
+        with ProcessPoolExecutor(4) as pool:
+            found = dict(zip((f.name for f in folders), pool.map(partial(look_inside, steps=args.steps, play=args.play), folders)))
+        text = json.dumps(found)
+        print(text)
+        if args.out:
+            args.out.write_text(text + "\n")
+        return
 
     runs: dict = {}
     for group in GROUPS:

@@ -7,15 +7,12 @@ on:
     inputs:
       steps: { description: "Steps per agent", default: "1000000" }
       seeds: { description: "Seeds, as a JSON list", default: "[0, 1, 2, 3, 4]" }
-  push:
-    branches: ["claude/project-thread-1xkujh"]
-    paths: [".github/workflows/crafter.yml"]
 
 permissions:
   contents: read
 
 env:
-  STEPS: ${{ inputs.steps || '1000000' }}
+  STEPS: ${{ inputs.steps }}
 
 jobs:
   train:
@@ -27,7 +24,7 @@ jobs:
       max-parallel: 15   # leaves room for the repository's other checks (the limit is 20)
       matrix:
         group: [sharing, own, none]
-        seed: ${{ fromJSON(inputs.seeds || '[0, 1, 2, 3, 4]') }}
+        seed: ${{ fromJSON(inputs.seeds) }}
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v7
