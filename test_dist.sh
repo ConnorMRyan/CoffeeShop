@@ -1,26 +1,22 @@
 #!/bin/bash
-# test_dist.sh
-# Run a 2-process training session locally using torchrun.
+# Runs a short 2-process training session with torchrun, on the CPU if there is no GPU,
+# and checks that both processes saved their metrics.
+set -euo pipefail
 
-echo "Starting 2-process distributed training smoke test..."
+root=$(cd "$(dirname "$0")" && pwd)
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
 
-# Set PYTHONPATH to include current directory
-export PYTHONPATH=$PYTHONPATH:.
+# Training saves into the current folder, so run it in a temporary one
+cd "$out"
+torchrun --standalone --nproc_per_node=2 "$root/scripts/train.py" env=needle hydra.run.dir="$out" \
+    run.steps=40 run.horizon=20 run.meeting_interval=20 run.meeting_interval_warmup=0 \
+    agent.hidden=32 mediator.critic_hidden=32
 
-# Use gloo backend for local CPU testing if CUDA is not available
-# We pass run.steps=20 to make it quick
-torchrun --nproc_per_node=2 scripts/train.py run.steps=20 run.dist_backend=gloo
-
-if [ $? -eq 0 ]; then
-    echo "Distributed training test PASSED"
-else
-    echo "Distributed training test FAILED"
-    exit 1
-fi
-
-# Check if parquet files were generated
-if [ -f "metrics_rank0.parquet" ]; then
-    echo "Metrics file found: metrics_rank0.parquet"
-else
-    echo "Warning: metrics_rank0.parquet NOT found"
-fi
+for rank in 0 1; do
+    if [ ! -f "$out/metrics_rank$rank.parquet" ]; then
+        echo "Distributed training test FAILED: process $rank saved no metrics"
+        exit 1
+    fi
+done
+echo "Distributed training test PASSED"

@@ -18,7 +18,7 @@ AIsaac Environment Wrapper for CoffeeShop.
    obs, rewards, terminated, truncated, info = env.step(actions)
    ```
 """
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List
 
 import torch
 

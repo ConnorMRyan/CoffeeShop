@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import logging
-from typing import Optional
 
 try:  # Prefer rich logging if available
     from rich.logging import RichHandler  # type: ignore

@@ -43,11 +43,6 @@ def test_full_pipeline_gradient_flow():
         assert not torch.equal(p_init, p_new), "PPO update did not change weights"
 
     # 4. Social Influence (BC) Gradient Flow & Omega Learning
-    # Create fake shared batch
-    from core_marl.experience_buffer import ExperienceBatch
-    fake_batch = ExperienceBatch(observations=[obs]*2, actions=[actions]*2, rewards=[rewards]*2,
-                                 terminated=[terminated]*2, truncated=[truncated]*2, next_observations=[next_obs]*2)
-    
     t_obs = torch.as_tensor(np.stack([obs["agent_0"]]*4), dtype=torch.float32, device=agent.device)
     t_act = torch.as_tensor(np.array([0,1,2,3]), dtype=torch.long, device=agent.device)
     

@@ -1,6 +1,6 @@
 # CoffeeShop — Experiment Results
 
-All runs use the configs in `configs/experiments/`. Metrics are episode reward
+Metrics are episode reward
 (mean over last 100 episodes) unless otherwise noted.
 
 ## Two routes (toy world)
@@ -22,15 +22,19 @@ Can one bad agent take over the sharing, and do the defences help? See [poison_t
 
 Should each agent check shared moves against its own experience? See [picking_advice.md](picking_advice.md).
 
+## Learned openness
+
+Does learning how open to be beat a fixed setting, as the paper claims? See [learned_openness.md](learned_openness.md).
+
 ## Crafter
 
 Does sharing help in a bigger world? No, it hurt: [crafter_sharing.md](crafter_sharing.md).
 
 ## Overcooked — cramped_room
 
-| Run | Config | Seed | Steps | Mean Reward | Notes |
+| Run | Settings | Seed | Steps | Mean Reward | Notes |
 |-----|--------|------|-------|-------------|-------|
-| CoffeeShop_Overcooked_Cramped | `coffeeshop_overcooked_cramped.yaml` | 42 | 2M | TODO | Social enabled |
+| CoffeeShop_Overcooked_Cramped | `env=overcooked` | 42 | 2M | TODO | Social enabled |
 
 ## Notes
 

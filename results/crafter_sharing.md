@@ -122,6 +122,7 @@ prove that averaging caused the lower scores.
 - Agents that share draw on four agents' steps, and the control on one agent's. So this doesn't separate the size of the pool from whose steps they are.
 - Earned trust, where an agent copies one teacher at a time, avoided averaging in the two-route study. It hasn't been tried here.
 - Agents never meet in Crafter, so it says nothing about tasks that need cooperation, where sharing did help in one Overcooked kitchen.
+- The runs used commit [`439fafc`](https://github.com/ConnorMRyan/CoffeeShop/commit/439fafc), which spaced meetings unevenly in the first fifth of training. One gap reached 22,545 steps. That has since been fixed. Both groups that copy had the same meetings, 244 per run against the 242 intended, so their comparison stands.
 - Every agent played a million steps, so the groups are equal per agent, but each run used four million steps in all.
 
 ## Run it again
