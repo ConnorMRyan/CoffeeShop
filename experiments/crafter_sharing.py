@@ -5,6 +5,7 @@
 - none: no extra updates
 - trust: as sharing, but with earned trust, so that an agent copies one peer at a time, who does better than it does
 - gate: as sharing, but an agent copies a peer only at an achievement where that peer is ahead (core_marl/gate.py)
+- sure: as gate, but a peer must have a clearly higher rate, so that one lucky success doesn't count
 
     python experiments/crafter_sharing.py train --group sharing --seed 0 --steps 1000000
     python experiments/crafter_sharing.py score checkpoints --steps 1000000 --out results/crafter_sharing.json
@@ -17,6 +18,8 @@ run, all four agents together. The main comparison is sharing against own.
 The trust group was added after those results. Its main comparison, also chosen before its first
 run, is trust against own. The gate group came last. Its main comparison, chosen before its first run
 and before any trust result was in, is gate against the own runs made alongside trust.
+The sure group was added after the gate had done worse than own, to test why. Its main comparison, chosen
+before its first run, is sure against those same own runs. The second is sure against gate.
 """
 from __future__ import annotations
 
@@ -36,9 +39,11 @@ from utils.episodes import crafter_score, read_episodes  # noqa: E402
 
 GROUPS = {"sharing": ["run.copy_from=everyone"], "own": ["run.copy_from=self"], "none": ["run.openness=0"],
           "trust": ["mediator.earned_trust=true"],
-          "gate": ["mediator.skill_gate=true"]}
+          "gate": ["mediator.skill_gate=true"],
+          "sure": ["mediator.skill_gate=true", "mediator.gate_first_success=false"]}
 COMPARISONS = [("sharing", "own"), ("sharing", "none"), ("own", "none"), ("trust", "own"), ("trust", "sharing"),
-               ("gate", "own"), ("gate", "trust"), ("gate", "sharing")]
+               ("gate", "own"), ("gate", "trust"), ("gate", "sharing"),
+               ("sure", "own"), ("sure", "gate"), ("sure", "trust")]
 ACHIEVEMENTS = (
     "collect_coal collect_diamond collect_drink collect_iron collect_sapling collect_stone collect_wood "
     "defeat_skeleton defeat_zombie eat_cow eat_plant make_iron_pickaxe make_iron_sword make_stone_pickaxe "

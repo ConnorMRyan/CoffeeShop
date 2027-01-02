@@ -124,8 +124,9 @@ def test_only_episodes_cut_by_a_time_limit_count_what_came_next(tmp_path):
 
 
 def test_training_and_resuming_with_the_gate(tmp_path):
-    _train(tmp_path, 256, extra=["mediator.skill_gate=true"])
-    assert "Resumed at step 256" in _train(tmp_path, 400, extra=["mediator.skill_gate=true"])
+    extra = ["mediator.skill_gate=true", "mediator.gate_first_success=false"]
+    _train(tmp_path, 256, extra=extra)
+    assert "Resumed at step 256" in _train(tmp_path, 400, extra=extra)
 
 
 def test_training_and_resuming_with_earned_trust(tmp_path):

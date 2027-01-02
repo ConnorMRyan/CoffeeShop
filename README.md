@@ -32,6 +32,8 @@ Picking by surprise failed because nearly every pick was the same step, the last
 
 **In Crafter, sharing hurt.** Over a million steps, four agents that shared scored 3.7, against 4.9 for agents that made the same updates from their own experience and 5.1 with neither. Agents that shared ended up close to choosing at random, which fits the averaging problem above. These are means of 5 seeds. [Full results](results/crafter_sharing.md)
 
+**Choosing whom to copy undid that harm.** With earned trust, agents in Crafter scored 5.2, against 5.0 for agents that only reuse their own experience, a gain too small to be sure of with 5 seeds. [Full results](results/crafter_gate.md)
+
 ## How it works
 
 1. Each agent plays and learns with its own PPO network.

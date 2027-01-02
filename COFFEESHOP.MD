@@ -284,10 +284,12 @@ Sharing did worse than its control (difference -1.15, 95% interval -1.34 to -0.9
 
 A check made after seeing the scores suggests why. At the end, the policies of agents that shared had a mean entropy of 2.49, where 2.83 is uniformly random, against 1.61 for the control and 1.96 with no extra updates. They were also more alike. This fits the averaging of Section 6.4, but does not prove that it caused the lower scores.
 
+A later test, on updated code, let agents choose whom to copy. With earned trust, where an agent copies one peer that does better than it, the whole-run score was 5.18, against 4.98 for a fresh own-experience arm (difference +0.20, 95% interval +0.02 to +0.40, but p = 0.10, so the gain is unproven). A gate that copies only achievements where a peer is ahead scored 4.71, below the control (p = 0.016). It rarely closed, because one rare success in 100 episodes counted as being ahead.
+
 ### 6.7 Limitations
 
 - The positive maze results come from toy worlds with scripted experts, mostly with 3 to 8 seeds.
-- The Crafter result covers one setting of sharing, and its copying rate was tuned in the needle maze. Earned trust was not tried there. A scheduling bug, since fixed, made meetings irregular in the first fifth of those runs, equally in both arms that copy.
+- The Crafter result covers one setting of sharing, and its copying rate was tuned in the needle maze. Earned trust and the gate were tried on later code, without repeating the sharing arm. A scheduling bug, since fixed, made meetings irregular in the first fifth of the first runs, equally in both arms that copy.
 - The Overcooked results cover two kitchens, with one setting of each method. Only one of the two favored sharing over the own-experience control.
 - In that control, agents drew on a smaller pool of steps than in the sharing arm, so pool size was not separated from whose steps were copied. The p values are not adjusted for the number of comparisons.
 - The first two Overcooked tests also used the diversity mechanism of Section 5.2, here as a temporary ban on imitation for one agent at a time. Its contribution was not separated out.
@@ -304,6 +306,7 @@ A check made after seeing the scores suggests why. At the end, the policies of a
 - Learned and fixed openness: [`results/learned_openness.md`](results/learned_openness.md)
 - Crafter: [`results/crafter_sharing.md`](results/crafter_sharing.md)
 - A gate that copies only from agents that are ahead: [`results/gate.md`](results/gate.md)
+- Earned trust and the gate in Crafter: [`results/crafter_gate.md`](results/crafter_gate.md)
 - Overcooked: [results by seed](experiments/sharing_comparison/RESULTS.md) and [code](experiments/sharing_comparison/README.md), with the runs of the [first](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53055658180), [second](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53078698347), [third](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53099298911) and [fourth](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53146272608) tests
 
 ---
@@ -313,7 +316,7 @@ A check made after seeing the scores suggests why. At the end, the policies of a
 The CoffeeShop architecture is targeted at the following benchmark environments:
 
 - **AIsaac:** Navigating combinatorial item synergies where a single discovery (e.g., Brimstone + Homing) changes the entire value landscape, creating sudden sparse reward events that require rapid policy revision. Not yet run.
-- **Crafter:** Long-horizon tech tree progression where sparse rewards (e.g., crafting a Diamond Pickaxe) are rare and require sustained multi-step planning. One comparison done, in which sharing hurt (Section 6.6).
+- **Crafter:** Long-horizon tech tree progression where sparse rewards (e.g., crafting a Diamond Pickaxe) are rare and require sustained multi-step planning. Two comparisons done: sharing with everyone hurt, and earned trust undid the harm (Section 6.6).
 - **Overcooked-AI:** Coordinating adaptive strategies with varying peer capability levels, testing the Gossip Factor and Learned Openness mechanisms in a cooperative setting. Partly done (Section 6.2).
 
 Planned ablations include: (a) fixed ω vs. learned ω, (b) global priority vs. per-agent baseline filtering, (c) with/without Gossip Factor, and (d) CoffeeShop vs. PBT and APEX baselines on sample efficiency and final performance. Section 6.5 covers (a) and Section 6.3 covers (b) and (c), only in toy worlds. Results will be reported over at least five seeds, although the spread in Section 6.2 shows that five are too few to detect moderate effects in Overcooked.

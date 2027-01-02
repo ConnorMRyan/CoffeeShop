@@ -32,6 +32,8 @@ Does sharing help in a bigger world? No, it hurt: [crafter_sharing.md](crafter_s
 
 Can copying switch itself off when nobody is ahead? Mostly yes, in small worlds: [gate.md](gate.md).
 
+Does choosing whom to copy help in Crafter? Earned trust undid the harm, and the gate didn't: [crafter_gate.md](crafter_gate.md).
+
 ## Overcooked — cramped_room
 
 | Run | Settings | Seed | Steps | Mean Reward | Notes |

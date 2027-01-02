@@ -24,7 +24,7 @@ from utils.checkpointing import Checkpointer  # noqa: E402
 from utils.episodes import EpisodeLog  # noqa: E402
 from core_marl import CoffeeShopMediator, SocialActor, SocialActorConfig, ExperienceBuffer, SharedExperienceBuffer  # noqa: E402
 from core_marl.mediator import MediatorConfig  # noqa: E402
-from core_marl.gate import RETURN, SkillGate  # noqa: E402
+from core_marl.gate import RETURN, GateConfig, SkillGate  # noqa: E402
 from core_marl.trust import EarnedTrust  # noqa: E402
 from core_marl.advice import AdvicePicker  # noqa: E402
 from envs import SocialEnvWrapper  # noqa: E402
@@ -169,7 +169,7 @@ def main(cfg: DictConfig) -> None:
     )
     mediator = CoffeeShopMediator(env, config=mediator_cfg)
     trust = EarnedTrust() if cfg.mediator.get("earned_trust", False) else None
-    gate = SkillGate() if cfg.mediator.get("skill_gate", False) else None
+    gate = SkillGate(GateConfig(first=cfg.mediator.get("gate_first_success", True))) if cfg.mediator.get("skill_gate", False) else None
     picker = AdvicePicker() if cfg.mediator.get("picking_advice", False) else None
 
     # 2. Build one agent, with its own network, per agent ID
