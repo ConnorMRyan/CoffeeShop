@@ -11,6 +11,10 @@ sharing_fixes: false
 # sharing_fixes. See core_marl/paths.py.
 sharing_own_only: false  # control for sharing_paths: imitate only your own steps
 sharing_paths: false
+# Each agent learns to judge which shared steps would go well for it. Needs
+# sharing_paths. "shuffled" is a control: the same verdicts, dealt out at random.
+# See core_marl/judge.py.
+judge: none
 memory_max_age: 100000   # in pushed transitions; only used with sharing_fixes
 critic_lr: 5e-4
 critic_hidden: 1024

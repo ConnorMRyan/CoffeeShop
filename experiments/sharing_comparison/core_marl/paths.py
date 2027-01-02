@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 import numpy as np
 import torch
@@ -50,12 +50,21 @@ class PathBuffer:
         self._rollouts.setdefault(source, deque(maxlen=self.per_agent)).append(
             Rollout(source, obs, actions, worth, times))
 
-    def sample(self, reader, now: int, n: int, rng) -> Optional[Tuple[torch.Tensor, torch.Tensor]]:
-        """n steps recorded by other agents (own steps if own_only), or None if nothing is worth copying."""
-        rollouts = [r for s, q in self._rollouts.items() if (s == reader) == self.own_only for r in q]
+    def readable(self, reader) -> List[Rollout]:
+        """Rollouts recorded by other agents (own ones if own_only)."""
+        return [r for s, q in self._rollouts.items() if (s == reader) == self.own_only for r in q]
+
+    def chances(self, rollouts: List[Rollout], now: int) -> np.ndarray:
+        """How likely each step is to be copied, before scaling to a total of 1."""
+        return np.concatenate([r.worth * self.gamma_time ** (now - r.times) for r in rollouts])
+
+    def sample(self, reader, now: int, n: int, rng, weights: Optional[np.ndarray] = None
+               ) -> Optional[Tuple[torch.Tensor, torch.Tensor]]:
+        """n of the readable steps, or None if nothing is worth copying. ``weights`` replaces the usual chances."""
+        rollouts = self.readable(reader)
         if not rollouts:
             return None
-        weights = np.concatenate([r.worth * self.gamma_time ** (now - r.times) for r in rollouts])
+        weights = self.chances(rollouts, now) if weights is None else weights
         if weights.sum() <= 0:
             return None
         picks = rng.choice(len(weights), size=n, p=weights / weights.sum())

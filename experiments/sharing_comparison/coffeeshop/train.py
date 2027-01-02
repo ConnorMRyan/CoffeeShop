@@ -162,6 +162,7 @@ def main() -> None:
         sharing_fixes=m_cfg.get("sharing_fixes", False),
         sharing_paths=m_cfg.get("sharing_paths", False),
         sharing_own_only=m_cfg.get("sharing_own_only", False),
+        judge=m_cfg.get("judge", "none"),
         memory_max_age=m_cfg.get("memory_max_age", 100_000),
     )
     actors = make_actors(runner, mediator, cfg)

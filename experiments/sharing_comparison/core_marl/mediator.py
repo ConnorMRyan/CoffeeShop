@@ -105,9 +105,15 @@ class CoffeeShopMediator:
             sharing_fixes:       bool  = False,
             sharing_paths:       bool  = False,
             sharing_own_only:    bool  = False,
+            judge:               str   = "none",
             memory_max_age:      int   = 100_000,
     ):
         self.sharing_fixes = sharing_fixes
+        if judge not in ("none", "learned", "shuffled"):
+            raise ValueError(f"judge must be none, learned or shuffled, got {judge!r}")
+        if judge != "none" and not sharing_paths:
+            raise ValueError("the judge needs sharing_paths")
+        self.judge = judge
         self.paths = PathBuffer(own_only=sharing_own_only) if sharing_paths else None
         # Critic loss divided by the variance of its targets: 0 is a perfect
         # critic, 1 is no better than predicting the mean.

@@ -1,0 +1,83 @@
+name: Judge for picking advice
+
+# 10 seeds in forced_cooperation, 2M steps: shared steps weighed by each agent's own
+# judge, and the same with the verdicts shuffled.
+on:
+  push:
+    branches: ["claude/project-thread-f246wf"]
+    paths: [".github/workflows/sharing-judge.yml"]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  STEPS: 2000000
+
+defaults:
+  run:
+    working-directory: experiments/sharing_comparison
+
+jobs:
+  train:
+    runs-on: ubuntu-latest
+    timeout-minutes: 358
+    strategy:
+      fail-fast: false
+      max-parallel: 14   # leave room for the repository's other runs (limit is 20)
+      matrix:
+        arm: [judge, shuffled]
+        seed: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Install
+        run: |
+          pip install torch==2.2.0 --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
+      - name: Smoke test
+        run: python run.py --env forced_cooperation --steps 3000 --seeds 0 --arms ${{ matrix.arm }} --jobs 1 --out /tmp/smoke
+      - name: Train
+        timeout-minutes: 345
+        run: python run.py --env forced_cooperation --steps "$STEPS" --seeds ${{ matrix.seed }} --arms ${{ matrix.arm }} --jobs 1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: judge-${{ matrix.arm }}-${{ matrix.seed }}
+          path: experiments/sharing_comparison/runs/
+          retention-days: 90
+
+  analyze:
+    needs: train
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - run: pip install "numpy<2" tensorboard
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 53099298911
+          github-token: ${{ github.token }}
+          pattern: kitchen-fp*
+          path: experiments/sharing_comparison/runs/
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: judge-*
+          path: experiments/sharing_comparison/runs/
+          merge-multiple: true
+      - name: Compare
+        run: |
+          d="runs/forced_cooperation_$STEPS"
+          {
+            for pair in "judge paths" "judge shuffled" "shuffled paths"; do
+              echo "== $pair, soup score"; python analyze.py "$d" $pair
+              echo "== $pair, training return"; python analyze.py "$d" $pair ep_return_env
+            done
+            python curves.py "$d"
+          } | tee result.txt
+          { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

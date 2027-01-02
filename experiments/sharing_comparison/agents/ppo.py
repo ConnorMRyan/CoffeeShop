@@ -11,6 +11,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.distributions import Categorical
 
+from core_marl.judge import Judge, how_it_went
 from core_marl.paths import worth_copying
 from core_marl.memory import Transition, ScoredMemory
 from core_marl.mediator import CoffeeShopMediator
@@ -342,6 +343,8 @@ class PPOAgent:
         self.bc_optimizer = torch.optim.Adam(self.bc_params, lr=self.bc_lr)
 
         self.mediator      = mediator
+        self.judge         = None if mediator is None or mediator.judge == "none" else Judge(obs_space, act_space)
+        self._to_judge: Optional[tuple] = None  # own latest rollout, which the judge has not seen yet
         self.buffer        = RolloutBuffer()
         self._step_count   = 0
         self._update_count = 0
@@ -408,6 +411,8 @@ class PPOAgent:
         advantages, returns = self._compute_gae(
             values_np, rewards_np, dones_np, truncated_np, last_value,
         )
+        if self.judge is not None:
+            self._to_judge = (obs_t.cpu(), actions_t.cpu(), np.nan_to_num(advantages))
         advantages_t = torch.tensor(advantages, dtype=torch.float32, device=self.device)
         returns_t    = torch.tensor(returns,    dtype=torch.float32, device=self.device)
 
@@ -542,9 +547,10 @@ class PPOAgent:
         # No sabbaticals here: they last 500 logging intervals (500k steps), which
         # would keep one of the four agents from sharing for the whole run.
         openness = self.openness.value
+        weights, judged = self._ask_judge(now) if self.judge is not None else (None, {})
         losses = []
         for _ in range(steps if openness > 0 else 0):
-            batch = self.mediator.paths.sample(id(self), now, n, self.mediator._rng)
+            batch = self.mediator.paths.sample(id(self), now, n, self.mediator._rng, weights)
             if batch is None:
                 break
             obs, actions = (x.to(self.device) for x in batch)
@@ -555,7 +561,33 @@ class PPOAgent:
                 group["lr"] = self.bc_lr * openness
             self.bc_optimizer.step()
             losses.append(loss.item())
-        return {"path_loss": float(np.mean(losses))} if losses else {}
+        return judged | ({"path_loss": float(np.mean(losses))} if losses else {})
+
+    def _ask_judge(self, now: int) -> Tuple[Optional[np.ndarray], dict]:
+        """Train the judge on the latest rollout, then weigh every shared step by its verdict."""
+        rollouts = self.mediator.paths.readable(id(self))
+        if not rollouts or self._to_judge is None:
+            return None, {}
+        own_obs, own_actions, advantages = self._to_judge
+        self._to_judge = None
+        # Before training on it: does the judge order these steps as they turned out?
+        guess, truth = how_it_went(self.judge.verdict(own_obs, own_actions)), how_it_went(advantages)
+        spread = guess.std() * truth.std()
+        accuracy = float(((guess - 0.5) * (truth - 0.5)).mean() / spread) if spread > 0 else 0.0
+
+        obs, actions = (torch.cat([getattr(r, name) for r in rollouts]).cpu() for name in ("obs", "actions"))
+        self.judge.learn(own_obs, own_actions, advantages, shared=(obs, actions))
+        usual = self.mediator.paths.chances(rollouts, now)
+        verdicts = self.judge.weigh(obs, actions)
+        if self.mediator.judge == "shuffled":
+            worthwhile = np.flatnonzero(usual > 0)
+            verdicts[worthwhile] = verdicts[self.mediator._rng.permutation(worthwhile)]
+        weights = usual * verdicts
+        if weights.sum() <= 0:
+            return None, {"judge_accuracy": accuracy}
+        # Share of the copying that the judge moved from some steps to others, from 0 to 1
+        moved = float(np.abs(weights / weights.sum() - usual / usual.sum()).sum() / 2)
+        return weights, {"judge_accuracy": accuracy, "judge_moved": moved}
 
     def _behavior_cloning_loss(self, peer_memories: List[ScoredMemory]) -> torch.Tensor:
         if not peer_memories:
