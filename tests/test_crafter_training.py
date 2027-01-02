@@ -220,3 +220,17 @@ def test_faster_drawing_gives_the_same_pixels():
         np.testing.assert_array_equal(*images)
         assert images[0].dtype == images[1].dtype
     assert drawn > 30
+
+
+def test_each_achievement_is_reported_once_when_it_is_unlocked():
+    pytest.importorskip("crafter")
+    from envs.crafter.wrapper import CrafterWrapper
+    env = CrafterWrapper(num_agents=1, seed=1, parallel=False)
+    env.reset()
+    shown, rng = [], np.random.default_rng(0)
+    while True:
+        _, _, terminated, truncated, infos = env.step({"agent_0": int(rng.integers(17))})
+        shown += infos["agent_0"]["unlocked"]
+        if terminated["agent_0"] or truncated["agent_0"]:
+            break
+    assert shown and sorted(shown) == infos["agent_0"]["achievements"]

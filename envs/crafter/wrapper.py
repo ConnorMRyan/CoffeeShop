@@ -31,6 +31,7 @@ class _Game:
         self._env = _crafter_module.Env(length=length, seed=seed, reward=reward)
         speed_up(self._env)
         self._obs: np.ndarray | None = None
+        self._unlocked: set = set()
         self._actor: ImageNet | None = None
 
     def handle(self, command: str, arg: Any):
@@ -40,13 +41,15 @@ class _Game:
         if seed is not None:
             # A world depends only on the seed and the number of episodes before it
             self._env._seed, self._env._episode = seed, 0
-        self._obs = self._env.reset()
+        self._obs, self._unlocked = self._env.reset(), set()
         return self._obs
 
     def step(self, action: int):
         self._obs, reward, done, info = self._env.step(action)
-        unlocked = [name for name, count in info["achievements"].items() if count > 0] if done else []
-        return self._obs, float(reward), bool(done), info["discount"] == 0.0, unlocked
+        unlocked = [name for name, count in info["achievements"].items() if count > 0 and name not in self._unlocked]
+        self._unlocked.update(unlocked)
+        every = sorted(self._unlocked) if done else []
+        return self._obs, float(reward), bool(done), info["discount"] == 0.0, unlocked, every
 
     def play(self, arg: Tuple[Dict[str, np.ndarray], int, int]) -> List[tuple]:
         """Play ``steps`` steps with an actor's weights, starting over whenever an episode ends.
@@ -92,7 +95,8 @@ class CrafterSocialWrapper(SocialEnvWrapper):
     """Runs one independent Crafter world per agent, each in its own process if ``parallel``.
 
     Worlds repeat for the same ``seed``, but Crafter's creatures don't quite, so two runs
-    of one seed drift apart. When an agent's episode ends, its ``infos`` entry lists the ``achievements`` it unlocked.
+    of one seed drift apart. Each step's ``infos`` list what the agent ``unlocked`` there for the first time in
+    its episode, and the last step's also list all its ``achievements``.
     """
 
     independent_episodes = True
@@ -195,10 +199,10 @@ class CrafterSocialWrapper(SocialEnvWrapper):
     def step(self, actions: Dict[str, int]):
         """Step the agents named in ``actions``. The caller resets finished ones."""
         obs, rew, term, trunc, infos = {}, {}, {}, {}, {}
-        for aid, (raw, reward, done, died, unlocked) in self._results(actions).items():
+        for aid, (raw, reward, done, died, unlocked, every) in self._results(actions).items():
             obs[aid], rew[aid] = _encode(raw), reward
             term[aid], trunc[aid] = done and died, done and not died
-            infos[aid] = {"achievements": unlocked} if done else {}
+            infos[aid] = {"unlocked": unlocked, **({"achievements": every} if done else {})}
         return obs, rew, term, trunc, infos
 
     def get_global_obs(self, obs_dict: Dict[str, torch.Tensor]) -> torch.Tensor:

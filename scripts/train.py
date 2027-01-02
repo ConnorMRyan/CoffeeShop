@@ -21,6 +21,7 @@ from utils.checkpointing import Checkpointer  # noqa: E402
 from utils.episodes import EpisodeLog  # noqa: E402
 from core_marl import CoffeeShopMediator, SocialActor, SocialActorConfig, ExperienceBuffer, SharedExperienceBuffer  # noqa: E402
 from core_marl.mediator import MediatorConfig  # noqa: E402
+from core_marl.gate import RETURN, SkillGate  # noqa: E402
 from core_marl.trust import EarnedTrust  # noqa: E402
 from core_marl.advice import AdvicePicker  # noqa: E402
 from envs import SocialEnvWrapper  # noqa: E402
@@ -172,6 +173,7 @@ def main(cfg: DictConfig) -> None:
     )
     mediator = CoffeeShopMediator(env, config=mediator_cfg)
     trust = EarnedTrust() if cfg.mediator.get("earned_trust", False) else None
+    gate = SkillGate() if cfg.mediator.get("skill_gate", False) else None
     picker = AdvicePicker() if cfg.mediator.get("picking_advice", False) else None
 
     # 2. Build one agent, with its own network, per agent ID
@@ -201,6 +203,8 @@ def main(cfg: DictConfig) -> None:
         raise ValueError(f"run.copy_from must be everyone or self, got {copy_from!r}")
     if copy_from == "self" and trust:
         raise ValueError("run.copy_from=self leaves no teacher to trust, so turn mediator.earned_trust off")
+    if gate and (trust or copy_from == "self"):
+        raise ValueError("mediator.skill_gate chooses whom to copy, so use it without earned_trust and copy_from=self")
 
     # ── Checkpointing ────────────────────────────────────────────────────────
     output_dir = hydra.core.hydra_config.HydraConfig.get().runtime.output_dir
@@ -236,6 +240,8 @@ def main(cfg: DictConfig) -> None:
             mediator.load_stats_state(ckpt["mediator_stats"])
         if trust and ckpt.get("trust"):
             trust.load_state_dict(ckpt["trust"])
+        if gate and ckpt.get("gate"):
+            gate.load_state_dict(ckpt["gate"])
         if picker and ckpt.get("picker"):
             picker.load_state_dict(ckpt["picker"])
         resume_step = int(ckpt["step"])
@@ -349,13 +355,27 @@ def main(cfg: DictConfig) -> None:
             if trust:
                 metrics.update({f"{aid}_trust": value for aid, value in trust.trust.items()})
 
+            # With the gate, an agent copies whoever is ahead of it at some skill, at that skill only
+            if gate:
+                gate.watch(batch_to_share)
+            plans = {aid: gate.lessons(aid) for aid in actors} if gate else {}
+            for aid, plan in plans.items():
+                metrics.update({f"{aid}_lessons": len(plan),
+                                f"{aid}_strength": sum(x[2] for x in plan) / len(plan) if plan else 0.0})
+
             # Openness 0 turns sharing off, so there is nothing to do
             for _ in range(cfg.run.get("imitation_steps", 8) if cfg.run.get("openness", 0.2) > 0 else 0):
                 for aid, actor in actors.items():
                     if trust and teachers[aid] is None:
                         continue
-                    picked = shared_buffer.sample(n=32, min_outcome=mediator.baseline(aid), source=aid if copy_from == "self" else teachers.get(aid),
-                                                  weigh=picker.weigher(aid) if picker else None)
+                    teacher, skill, strength = aid if copy_from == "self" else teachers.get(aid), RETURN, 1.0
+                    if gate:
+                        if not plans[aid]:
+                            continue
+                        teacher, skill, strength = plans[aid][np.random.randint(len(plans[aid]))]
+                    picked = shared_buffer.sample(n=32, min_outcome=mediator.baseline(aid) if skill == RETURN else -np.inf,
+                                                  source=teacher, weigh=picker.weigher(aid) if picker else None,
+                                                  skill=None if skill == RETURN else skill)
                     if not picked.observations:
                         continue  # nothing shared is worth this agent copying yet
                     flat_obs = np.stack([o for row in picked.observations for o in row.values()])
@@ -364,7 +384,7 @@ def main(cfg: DictConfig) -> None:
                     loss = actor.imitate(
                         torch.as_tensor(flat_obs, dtype=torch.float32, device=device),
                         torch.as_tensor(flat_acts, dtype=torch.long, device=device),
-                        gossip=gossip,
+                        gossip=gossip * strength,
                     )
                     metrics.update({f"{aid}_bc_loss": loss, f"{aid}_omega": actor.get_omega()})
 
@@ -397,6 +417,7 @@ def main(cfg: DictConfig) -> None:
                     "mediator_optimizer": mediator.optimizer,
                     "mediator_stats":    mediator.stats_state(),
                     "trust":             trust.state_dict() if trust else None,
+                    "gate":              gate.state_dict() if gate else None,
                     "picker":            picker.state_dict() if picker else None,
                     "step":              t + 1,
                     "rng_torch":         torch.get_rng_state(),

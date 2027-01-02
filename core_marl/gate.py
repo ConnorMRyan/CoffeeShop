@@ -136,6 +136,17 @@ class SkillGate:
             plan.append((lesson.teacher, skill, strength))
         return plan
 
+    def state_dict(self) -> Dict[str, Any]:
+        return {"episodes": {a: list(e) for a, e in self._episodes.items()}, "running": dict(self._running),
+                "skills": sorted(self._skills), "strength": dict(self._strength),
+                "lessons": {k: (x.teacher, x.level, x.before, x.age) for k, x in self._lessons.items()}}
+
+    def load_state_dict(self, state: Dict[str, Any]) -> None:
+        self._episodes = {a: deque(e, maxlen=self.config.window) for a, e in state["episodes"].items()}
+        self._running, self._skills = dict(state["running"]), set(state["skills"])
+        self._strength = dict(state["strength"])
+        self._lessons = {k: Lesson(*x) for k, x in state["lessons"].items()}
+
 
 def leads_to(unlocked: Iterable[Iterable[str]], ends: Iterable[bool]) -> List[frozenset]:
     """For each step of one agent, the skills it unlocks there or later in the same episode."""

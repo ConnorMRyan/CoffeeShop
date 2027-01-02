@@ -94,3 +94,12 @@ def test_the_buffer_can_draw_one_skill():
     buffer.add([1.0] * 3, 0, batch)
     assert {o[A] for o in buffer.sample(20, skill="y").observations} == {1}
     assert not buffer.sample(20, skill="z").observations
+
+
+def test_a_saved_gate_carries_on():
+    gate = SkillGate()
+    episodes(gate, a=[[]] * 20, b=[["x"]] * 20)
+    gate.lessons(A)
+    other = SkillGate()
+    other.load_state_dict(gate.state_dict())
+    assert other.state_dict() == gate.state_dict() and other.lessons(A) == gate.lessons(A)

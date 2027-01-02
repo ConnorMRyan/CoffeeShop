@@ -96,6 +96,11 @@ def test_only_episodes_cut_by_a_time_limit_count_what_came_next(tmp_path):
         assert {line.split(" ", 1)[1] for line in printed.splitlines() if line.startswith("STORED")} == expected
 
 
+def test_training_and_resuming_with_the_gate(tmp_path):
+    _train(tmp_path, 256, extra=["mediator.skill_gate=true"])
+    assert "Resumed at step 256" in _train(tmp_path, 400, extra=["mediator.skill_gate=true"])
+
+
 def test_training_and_resuming_with_earned_trust(tmp_path):
     _train(tmp_path, 256, extra=["mediator.earned_trust=true"])
     assert "Resumed at step 256" in _train(tmp_path, 400, extra=["mediator.earned_trust=true"])
