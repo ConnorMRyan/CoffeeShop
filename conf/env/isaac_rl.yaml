@@ -1,0 +1,8 @@
+# Isaac-RL dungeon combat / multi-room MARL adapter (requires optional `isaac_rl` + `jax`)
+name: isaac_rl
+n_agents: 4
+mode: ranged
+split: train
+allow_bombs: false
+max_steps: 512
+seed: 0
