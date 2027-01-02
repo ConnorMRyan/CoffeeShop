@@ -6,3 +6,5 @@ split: train
 allow_bombs: false
 max_steps: 512
 seed: 0
+# Set false to use the sequential fused JAX reference path.
+batched: true
