@@ -20,7 +20,7 @@ Design notes:
 from __future__ import annotations
 
 import importlib
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 import gymnasium as gym
 import numpy as np

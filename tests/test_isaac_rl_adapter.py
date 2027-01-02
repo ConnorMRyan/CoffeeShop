@@ -165,3 +165,47 @@ def test_disjoint_dev_and_test_splits():
 def test_unknown_mode_rejected():
     with pytest.raises(ValueError, match="Unknown isaac_rl mode"):
         IsaacRLWrapper(mode="nonexistent_mode")
+
+
+def test_validation_error_paths_and_bombs_enabled():
+    with pytest.raises(ValueError, match="n_agents"):
+        IsaacRLWrapper(n_agents=0, backend=_MockIsaacBackend)
+    with pytest.raises(ValueError, match="split"):
+        IsaacRLWrapper(split="bogus", backend=_MockIsaacBackend)
+
+    env = IsaacRLWrapper(n_agents=2, allow_bombs=True, max_steps=2, backend=_MockIsaacBackend)
+    assert env.obs_dim == 800
+    assert env.action_dim == 90
+    assert env.get_global_obs().shape == (1600,)
+    with pytest.raises(RuntimeError, match="reset"):
+        env.step({"agent_0": 0})
+    env.reset(seed=3)
+    with pytest.raises(KeyError, match="Unknown agent_id"):
+        env.reset_agent("agent_99")
+    with pytest.raises(KeyError, match="Unknown agent_id"):
+        env.step({"agent_99": 0})
+
+    # Verify bomb action + truncation at max_steps=2
+    act = encode_action(0, 0, 1, allow_bombs=True)
+    _, r1, t1, tr1, _ = env.step({"agent_0": act, "agent_1": act})
+    assert r1["agent_0"] > 0 and not t1["agent_0"] and not tr1["agent_0"]
+    _, _, t2, tr2, _ = env.step({"agent_0": act, "agent_1": act})
+    assert not t2["agent_0"] and tr2["agent_0"]
+    assert env.budget_summary()["episodes_completed"]["agent_0"] == 1
+    assert env.budget_summary()["episodes_succeeded"]["agent_0"] == 0
+    env.close()
+
+
+def test_missing_isaac_rl_raises_helpful_import_error(monkeypatch):
+    import importlib
+
+    real_import = importlib.import_module
+
+    def fake_import(name, *args, **kwargs):
+        if name == "jax" or name.startswith("isaac_rl"):
+            raise ImportError(f"blocked {name}")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(importlib, "import_module", fake_import)
+    with pytest.raises(ImportError, match="IsaacRLWrapper requires"):
+        IsaacRLWrapper(mode="ranged")
