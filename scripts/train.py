@@ -65,11 +65,28 @@ def make_env(name: str, params: Dict[str, Any], seed: Optional[int] = None) -> S
 
 def image_shape(encoder: str, env: SocialEnvWrapper):
     """The image size to build a network for, or None for a plain one."""
-    if encoder not in ("auto", "mlp", "cnn"):
-        raise ValueError(f"encoder must be auto, mlp or cnn, got {encoder!r}")
+    if encoder not in ("auto", "mlp", "cnn", "deepsets"):
+        raise ValueError(f"encoder must be auto, mlp, cnn or deepsets, got {encoder!r}")
     if encoder == "cnn" and env.image_shape is None:
         raise ValueError("encoder=cnn needs a world that is seen as images")
-    return None if encoder == "mlp" else env.image_shape
+    return None if encoder in ("mlp", "deepsets") else env.image_shape
+
+
+def entity_layout(encoder: str, env: SocialEnvWrapper):
+    """Only explicit DeepSets selection imports the Isaac contract."""
+    if encoder != "deepsets":
+        return None
+    from envs.isaac_rl.wrapper import IsaacRLWrapper, MODES
+    from models.entity import isaac_v1_layout
+
+    supported = ("combat", "curriculum_combat", "ranged", "aim")
+    if (not isinstance(env, IsaacRLWrapper) or env.mode not in supported or
+            getattr(env._mod, "__name__", None) != MODES[env.mode]):
+        raise ValueError("encoder=deepsets requires a real Isaac v1 combat/ranged/aim observation")
+    layout = isaac_v1_layout()
+    if env.obs_dim != layout.obs_dim:
+        raise ValueError("Isaac observation dimension does not match DeepSets layout")
+    return layout
 
 
 def resolve_shared_reward(env_cfg: DictConfig, env: SocialEnvWrapper) -> bool:
@@ -93,7 +110,7 @@ def resolve_earned_trust(cfg: DictConfig, env: SocialEnvWrapper) -> bool:
 
 
 def make_agent(name: str, obs_space=None, act_space=None, distributed: bool = False, obs_dim: int | None = None, agent_cfg=None,
-               image_shape=None, buffer_capacity: int | None = None):
+               image_shape=None, buffer_capacity: int | None = None, entity_layout=None):
     name = name.lower()
     if name == "ppo":
         from agents.ppo import PPOAgent, PPOConfig
@@ -114,9 +131,10 @@ def make_agent(name: str, obs_space=None, act_space=None, distributed: bool = Fa
                 image_shape=image_shape,
                 defer_values=True,
                 buffer_capacity=capacity,
+                entity_layout=entity_layout, entity_width=agent_cfg.get("entity_width", 16),
             )
-        elif buffer_capacity is not None:
-            config = PPOConfig(buffer_capacity=capacity)
+        elif buffer_capacity is not None or entity_layout is not None:
+            config = PPOConfig(buffer_capacity=capacity, entity_layout=entity_layout)
         # Do NOT wrap in DDP. DDP registers hooks directly on parameter tensors,
         # so any backward (including BC on model.module) fires the allreduce hooks.
         # After zero_grad(set_to_none=True) the deferred/pending allreduce sees
@@ -178,6 +196,8 @@ def main(cfg: DictConfig) -> None:
         baseline_filter=cfg.mediator.get("baseline_filter", True),
         gossip_dampener=cfg.mediator.get("gossip_dampener", False),
         image_shape=image_shape(cfg.mediator.get("encoder", "auto"), env),
+        entity_layout=entity_layout(cfg.mediator.get("encoder", "auto"), env),
+        entity_width=cfg.mediator.get("entity_width", 16),
     )
     mediator = CoffeeShopMediator(env, config=mediator_cfg)
     trust = EarnedTrust() if resolve_earned_trust(cfg, env) else None
@@ -195,6 +215,7 @@ def main(cfg: DictConfig) -> None:
             agent_cfg=cfg.get("agent", None),
             image_shape=image_shape(cfg.agent.get("encoder", "auto"), env),
             buffer_capacity=cfg.run.horizon,
+            entity_layout=entity_layout(cfg.agent.get("encoder", "auto"), env),
         )
         for aid in mediator.agent_ids
     }

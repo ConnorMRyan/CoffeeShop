@@ -13,6 +13,7 @@ from envs import SocialEnvWrapper
 from core_marl.gate import leads_to
 from core_marl.experience_buffer import ExperienceBatch
 from models.common import ImageNet
+from models.entity import EntityLayout, EntityMLP
 
 
 @dataclass
@@ -30,11 +31,19 @@ class MediatorConfig:
     gossip_threshold: float = 0.7  # "badly" means below this share of the best average so far
     gossip_floor: float = 0.1      # the dampener never goes below this
     image_shape: Tuple[int, int, int] | None = None  # (channels, height, width): read observations as images
+    entity_layout: EntityLayout | None = None
+    entity_width: int = 16
 
 
 class CentralCriticNetwork(nn.Module):
-    def __init__(self, obs_dim: int, hidden_size: int, image_shape: Tuple[int, int, int] | None = None):
+    def __init__(self, obs_dim: int, hidden_size: int, image_shape: Tuple[int, int, int] | None = None,
+                 entity_layout: EntityLayout | None = None, entity_width: int = 16):
         super().__init__()
+        if entity_layout is not None:
+            if image_shape is not None or obs_dim != entity_layout.obs_dim:
+                raise ValueError("Entity critic needs a matching flat observation layout, not an image")
+            self.net = EntityMLP(entity_layout, hidden_size, 1, entity_width)
+            return
         if image_shape is not None:
             self.net = ImageNet(image_shape, hidden_size, 1)
             return
@@ -72,7 +81,8 @@ class CoffeeShopMediator:
         else:
             obs_dim = 96 # default overcooked
 
-        self.critic = CentralCriticNetwork(obs_dim, self.config.hidden_size, self.config.image_shape).to(self.device)
+        self.critic = CentralCriticNetwork(obs_dim, self.config.hidden_size, self.config.image_shape,
+                                           self.config.entity_layout, self.config.entity_width).to(self.device)
         self.optimizer = torch.optim.Adam(self.critic.parameters(), lr=self.config.learning_rate, fused=True)
 
         # Episode rewards, kept up to date by rate_experience
