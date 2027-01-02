@@ -122,7 +122,8 @@ one and a learner that didn't are often just lucky and unlucky.
 
 The second rule was added because it helped in the small trap maze, where a first success is precious. Crafter has 22 things
 to succeed at, and some agent is always first at one of them. This fits the lower score but doesn't prove the cause. The test
-would be the same runs without that rule (`first=False` in `core_marl/gate.py`).
+is the same runs without that rule (`mediator.gate_first_success=false`), which are under way. In the
+[small worlds](gate.md) dropping it cost 8 points in the trap maze and 5 in steering from nothing, and changed nothing elsewhere.
 
 ## Limits
 
