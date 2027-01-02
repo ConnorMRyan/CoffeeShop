@@ -82,6 +82,33 @@ def test_copying_only_from_yourself(tmp_path):
     assert all(owners in ("[]", f"['{source}']") for source, owners in copied)
 
 
+def test_independent_env_defaults_to_unshared_rewards_and_honors_override(tmp_path):
+    from types import SimpleNamespace
+    from omegaconf import OmegaConf
+    from scripts.train import resolve_shared_reward
+
+    assert resolve_shared_reward(OmegaConf.create({"name": "needle"}), SimpleNamespace(independent_episodes=True)) is False
+    assert resolve_shared_reward(OmegaConf.create({"name": "overcooked"}), SimpleNamespace(independent_episodes=False)) is True
+    assert resolve_shared_reward(OmegaConf.create({"name": "needle", "shared_reward": True}), SimpleNamespace(independent_episodes=True)) is True
+    assert resolve_shared_reward(OmegaConf.create({"name": "overcooked", "shared_reward": False}), SimpleNamespace(independent_episodes=False)) is False
+
+    (tmp_path / "sitecustomize.py").write_text(
+        "from core_marl.mediator import CoffeeShopMediator as M\n"
+        "orig = M.__init__\n"
+        "def spy(self, env, config=None):\n"
+        "    orig(self, env, config=config)\n"
+        "    print('MEDIATOR_SHARED_REWARD', self.config.shared_reward, flush=True)\n"
+        "M.__init__ = spy\n")
+    for extra, expected in (
+        ((), "False"),
+        (("~env.shared_reward",), "False"),
+        (("env.shared_reward=true",), "True"),
+    ):
+        printed = _train(tmp_path, 32, every=16, extra=extra, path=[tmp_path])
+        seen = [line.split(" ", 1)[1] for line in printed.splitlines() if line.startswith("MEDIATOR_SHARED_REWARD ")]
+        assert seen == [expected]
+
+
 def test_only_episodes_cut_by_a_time_limit_count_what_came_next(tmp_path):
     (tmp_path / "sitecustomize.py").write_text(
         "from agents.ppo import RolloutBuffer as B\n"
