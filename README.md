@@ -198,3 +198,43 @@ historical pilot arms for a same-protocol causal claim.
 Run the above in a subshell or dedicated terminal. After a failed run, inspect
 the existing directory and audit; do not recreate the frozen protocol or
 silently resume/overwrite an incomplete trial.
+
+### Optional Isaac entity-set policy (PyTorch)
+
+For Isaac v1 combat observations, `agent.encoder=deepsets` opts into a
+shared per-type tanh embedding with masked sum pooling, followed by the
+existing two-layer MLP. Actor and PPO critic have separate parameters.
+Absent rows are masked before and after projection. Ordered player/map/etc.
+features remain ordered. The layout is read lazily from the installed
+Isaac-RL observation ABI; non-Isaac and non-v1 floor modes are rejected.
+The default `encoder=auto` remains unchanged for every environment.
+
+Example development run in a new checkout (not the frozen study harness):
+
+```bash
+python scripts/train.py env=isaac_rl run_id=isaac-deepsets-dev \
+  run.steps=1024 run.horizon=256 run.checkpoint_interval=1024 run.openness=0 \
+  agent.encoder=deepsets agent.hidden=128 agent.entity_width=16 \
+  mediator.encoder=mlp mediator.critic_hidden=128
+# Supply the same encoder and hidden size when evaluating or resuming.
+python scripts/evaluate.py env=isaac_rl env.split=dev run_id=isaac-deepsets-dev \
+  agent.encoder=deepsets agent.hidden=128 agent.entity_width=16
+```
+
+For a matched-capacity flat control at 45 actions, `agent.encoder=mlp
+agent.hidden=88` has 82,325 actor and 78,409 critic parameters, versus
+82,461 and 76,785 for DeepSets H128/E16. Keep the mediator architecture,
+budget, seeds, observation, reward and sharing treatment fixed to isolate
+the policy encoding. The mediator's critic can also be independently
+opted into `mediator.encoder=deepsets mediator.entity_width=16`, but that
+is a different experimental treatment. Freeze a new comparison protocol
+before long runs; the existing Isaac study CLI still uses its original
+flat policy. Do not use a previously revealed test bank for tuning.
+
+This ports the *encoder architecture*, not JAX actor weights or its
+factorized policy head: CoffeeShop retains its scalar categorical action
+space (45 or 90 actions). Therefore these checkpoints are CoffeeShop
+PyTorch models, not drop-in Rust/WASM actors. DeepSets checkpoints record
+their layout metadata and reject mismatched layout loads; legacy MLP/CNN
+state dictionaries are unchanged. No simulator source, game assets, or
+trained Isaac policies are bundled.

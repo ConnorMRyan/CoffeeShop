@@ -2,7 +2,8 @@
 gamma: 0.99
 critic_lr: 5e-4
 critic_hidden: 1024
-encoder: auto   # cnn for worlds seen as images, such as Crafter, and mlp for the rest; or name one
+encoder: auto   # cnn for images, mlp otherwise; deepsets is opt-in for Isaac v1 combat
+entity_width: 16  # shared per-type embedding width for deepsets
 baseline_filter: true   # agents skip shared episodes that did worse than their own average
 gossip_dampener: false  # everyone copies less while the population is doing badly; see results/poison_test.md
 earned_trust: auto      # agents copy one teacher at a time, and trust those it pays off to copy; auto is on where agents play their own episodes; see results/crafter_gate.md

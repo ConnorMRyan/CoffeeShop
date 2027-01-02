@@ -18,7 +18,7 @@ from omegaconf import DictConfig
 # Find the repo's own packages when run as a file, without installing the project
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts.train import image_shape, make_agent, make_env  # noqa: E402
+from scripts.train import entity_layout, image_shape, make_agent, make_env  # noqa: E402
 from utils import get_logger  # noqa: E402
 from utils.checkpointing import Checkpointer  # noqa: E402
 from utils.episodes import EpisodeLog, read_episodes  # noqa: E402
@@ -50,7 +50,8 @@ def main(cfg: DictConfig) -> None:
         for aid in env.agent_ids:
             agents[aid] = make_agent(
                 cfg.agent.name, env.obs_space, env.act_space, obs_dim=getattr(env, "obs_dim", None),
-                agent_cfg=cfg.agent, image_shape=image_shape(cfg.agent.get("encoder", "auto"), env))
+                agent_cfg=cfg.agent, image_shape=image_shape(cfg.agent.get("encoder", "auto"), env),
+                entity_layout=entity_layout(cfg.agent.get("encoder", "auto"), env))
             # Older checkpoints hold one network for everyone
             saved = ckpt["agents"][aid] if "agents" in ckpt else ckpt
             agents[aid].model.load_state_dict(saved["model"])

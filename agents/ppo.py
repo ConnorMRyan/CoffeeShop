@@ -11,6 +11,7 @@ from torch.distributions import Categorical
 from tensordict import TensorDict, MemoryMappedTensor
 
 from models.common import ImageNet
+from models.entity import EntityLayout, EntityMLP
 
 @dataclass
 class PPOConfig:
@@ -27,11 +28,20 @@ class PPOConfig:
     image_shape: Tuple[int, int, int] | None = None  # (channels, height, width): read observations as images
     defer_values: bool = False  # work out the values PPO needs in one batch, in update(), and not in act()
     buffer_capacity: int = 4096  # per-agent rollout buffer capacity; must be >= run.horizon
+    entity_layout: EntityLayout | None = None
+    entity_width: int = 16
 
 class ActorCritic(nn.Module):
     def __init__(self, obs_dim: int, act_dim: int, hidden_size: int,
-                 image_shape: Tuple[int, int, int] | None = None):
+                 image_shape: Tuple[int, int, int] | None = None,
+                 entity_layout: EntityLayout | None = None, entity_width: int = 16):
         super().__init__()
+        if entity_layout is not None:
+            if image_shape is not None or obs_dim != entity_layout.obs_dim:
+                raise ValueError("Entity encoder needs a matching flat observation layout, not an image")
+            self.actor = EntityMLP(entity_layout, hidden_size, act_dim, entity_width)
+            self.critic = EntityMLP(entity_layout, hidden_size, 1, entity_width)
+            return
         if image_shape is not None:
             self.actor = ImageNet(image_shape, hidden_size, act_dim)
             self.critic = ImageNet(image_shape, hidden_size, 1)
@@ -188,7 +198,8 @@ class PPOAgent:
         act_dim = self.act_space.n
 
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.model = ActorCritic(obs_dim, act_dim, self.config.hidden_size, self.config.image_shape).to(self.device)
+        self.model = ActorCritic(obs_dim, act_dim, self.config.hidden_size, self.config.image_shape,
+                                 self.config.entity_layout, self.config.entity_width).to(self.device)
         self.optimizer = torch.optim.Adam(self.model.parameters(), lr=self.config.lr, fused=True)
         # Imitation has its own optimizer, so the two don't disturb each other's
         # running averages. SocialActor.imitate sets its step size from openness.

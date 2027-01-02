@@ -10,4 +10,5 @@ c_ent: 0.01
 ppo_epochs: 4
 mini_batch_size: 64
 hidden: 512
-encoder: auto   # cnn for worlds seen as images, such as Crafter, and mlp for the rest; or name one
+encoder: auto   # cnn for images, mlp otherwise; deepsets is opt-in for Isaac v1 combat
+entity_width: 16  # shared per-type embedding width for deepsets
