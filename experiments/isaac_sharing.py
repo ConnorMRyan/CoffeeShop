@@ -8,6 +8,7 @@ step budgets (without modifying rewards or simulator mechanics):
 - ``fixed``: fixed-openness sharing from everyone (``run.copy_from=everyone``, ``mediator.earned_trust=false``)
 - ``trust``: earned trust teacher selection (``mediator.earned_trust=true``)
 - ``gate``:  skill-gated sharing (``mediator.skill_gate=true``)
+- ``sure``:  skill-gated sharing without first-success shortcut (``mediator.skill_gate=true``, ``mediator.gate_first_success=false``)
 
 Primary evaluation is stochastic (matching CoffeeShop's training/evaluation
 default) on the held-out ``dev`` split; greedy (deterministic) evaluation is
@@ -70,9 +71,26 @@ ARMS: Dict[str, List[str]] = {
         f"run.openness={DEFAULT_OPENNESS}",
         "mediator.skill_gate=true",
     ],
+    "sure": [
+        "run.copy_from=everyone",
+        f"run.openness={DEFAULT_OPENNESS}",
+        "mediator.skill_gate=true",
+        "mediator.gate_first_success=false",
+    ],
 }
+DEFAULT_ARMS: Tuple[str, ...] = ("none", "self", "fixed", "trust", "gate")
+FULL_ARM_SETS: Tuple[Tuple[str, ...], ...] = (
+    DEFAULT_ARMS,
+    tuple(ARMS.keys()),
+    ("gate", "sure"),
+)
 
 COMPARISONS: Tuple[Tuple[str, str], ...] = (
+    ("sure", "gate"),
+    ("sure", "none"),
+    ("sure", "self"),
+    ("sure", "fixed"),
+    ("sure", "trust"),
     ("gate", "none"),
     ("gate", "self"),
     ("gate", "fixed"),
@@ -119,7 +137,7 @@ def run_id_for(mode: str, arm: str, seed: int, prefix: str = "isaac") -> str:
 def build_protocol(
     *,
     mode: str = "ranged",
-    arms: Sequence[str] = tuple(ARMS.keys()),
+    arms: Sequence[str] = DEFAULT_ARMS,
     seeds: Sequence[int] = (0, 1, 2),
     steps_per_agent: int = 100_000,
     n_agents: int = 4,
@@ -140,7 +158,7 @@ def build_protocol(
     if min(steps_per_agent, n_agents, horizon, hidden_size, meeting_interval,
            max_steps, eval_episodes) < 1 or imitation_steps < 0:
         raise ValueError("Invalid study budget")
-    full = (mode == "ranged" and tuple(selected_arms) == tuple(ARMS) and tuple(seeds) == (0, 1, 2)
+    full = (mode == "ranged" and tuple(selected_arms) in FULL_ARM_SETS and tuple(seeds) == (0, 1, 2)
             and steps_per_agent == 100_000 and n_agents == 4 and horizon == 1024
             and hidden_size == 128 and meeting_interval == 2000
             and imitation_steps == DEFAULT_IMITATION_STEPS and max_steps == 512
@@ -399,7 +417,7 @@ def audit_training_budget(
         cap = b["max_possible_imitation_updates_per_agent"] if arm != "none" else 0
         if any(updates[k] + zero[k] > cap for k in ids):
             raise ValueError("Imitation budget exceeded")
-    return {
+    result = {
         "final_world_step": expected_steps_per_agent, "n_agents": n_agents,
         "actual_env_transitions": budget["total_env_steps"],
         "expected_env_transitions": sum(expected.values()),
@@ -412,6 +430,16 @@ def audit_training_budget(
         "checkpoint_sha256": a["checkpoint_sha256"],
         "training_audit_sha256": sha256(artifact_path),
     }
+    for opt_key in (
+        "imitation_updates_by_skill",
+        "teacher_updates_by_pair",
+        "gate_lessons_by_skill",
+        "gate_teacher_skill_updates",
+        "training_skill_eligibility",
+    ):
+        if opt_key in a:
+            result[opt_key] = a[opt_key]
+    return result
 
 
 def episode_opportunity(info):
@@ -640,6 +668,10 @@ def aggregate_study(records: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
             ),
             "actual_env_transitions": [seed_map[s]["budget"]["actual_env_transitions"] for s in seeds],
             "total_imitation_updates": [seed_map[s]["budget"]["total_imitation_updates"] for s in seeds],
+            "imitation_updates_by_skill": [seed_map[s]["budget"].get("imitation_updates_by_skill") for s in seeds],
+            "teacher_updates_by_pair": [seed_map[s]["budget"].get("teacher_updates_by_pair") for s in seeds],
+            "gate_lessons_by_skill": [seed_map[s]["budget"].get("gate_lessons_by_skill") for s in seeds],
+            "training_skill_eligibility": [seed_map[s]["budget"].get("training_skill_eligibility") for s in seeds],
             "milestone_rates_by_seed": {
                 mode: [seed_map[s]["evaluation"][mode].get("milestone_rates") for s in seeds]
                 for mode in ("stochastic", "greedy")
@@ -751,7 +783,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     plan = sub.add_parser("plan", help="Print/write the frozen study protocol without launching training.")
     plan.add_argument("--mode", default="ranged")
-    plan.add_argument("--arms", default=",".join(ARMS.keys()))
+    plan.add_argument("--arms", default=",".join(DEFAULT_ARMS))
     plan.add_argument("--seeds", default="0,1,2")
     plan.add_argument("--steps", type=int, default=100_000)
     plan.add_argument("--n-agents", type=int, default=4)

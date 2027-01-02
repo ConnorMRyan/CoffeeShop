@@ -26,7 +26,7 @@ def test_protocol_and_train_commands_enforce_matched_budget_and_all_five_arms(tm
     assert proto["evaluation"]["primary"] == "stochastic"
     assert proto["evaluation"]["secondary"] == "greedy"
     digest = study.sha256(out_file)
-    cmds = {arm: study.protocol_command(proto, digest, arm, 2) for arm in study.ARMS}
+    cmds = {arm: study.protocol_command(proto, digest, arm, 2) for arm in proto["arms"]}
     assert "run.openness=0" in cmds["none"]
     assert "run.copy_from=self" in cmds["self"]
     assert "mediator.earned_trust=true" in cmds["trust"]
@@ -158,3 +158,53 @@ def test_test_split_requires_unlock_and_complete_dev(tmp_path):
         study.main(["evaluate", "--protocol", str(p), "--run-dir", str(tmp_path / "run"),
                     "--arm", "none", "--seed", "0", "--split", "test", "--unlock-test",
                     "--out", str(tmp_path / "out.json")])
+
+
+def test_predeclared_gate_vs_sure_protocol_and_teacher_skill_telemetry(tmp_path):
+    out_file = tmp_path / "gate_vs_sure_protocol.json"
+    assert study.main(["plan", "--arms", "gate,sure", "--out", str(out_file)]) == 0
+    proto, digest = study.load_protocol(out_file)
+    assert list(proto["arms"]) == ["gate", "sure"]
+    assert proto["study_design"] == "full"
+    assert proto["budget"]["total_study_transitions"] == 2_400_000
+
+    cfg_gate = study.expected_config(proto, digest, "gate", 0)
+    cfg_sure = study.expected_config(proto, digest, "sure", 0)
+    assert cfg_gate["mediator"]["skill_gate"] is True
+    assert cfg_gate["mediator"]["gate_first_success"] is True
+    assert cfg_sure["mediator"]["skill_gate"] is True
+    assert cfg_sure["mediator"]["gate_first_success"] is False
+
+    run_dir, artifact_path, data = fake_audit(tmp_path, proto, digest, arm="sure", seed=0)
+    data["imitation_updates_by_skill"] = {"room_clear": 8}
+    data["teacher_updates_by_pair"] = {"agent_1<-agent_0": 8}
+    data["gate_lessons_by_skill"] = {"room_clear": 2}
+    data["training_skill_eligibility"] = {
+        "episodes_observed": 20,
+        "eligible_episodes": {"multi_kill": 10, "room_clear": 20},
+        "unlocked_episodes": {"multi_kill": 4, "room_clear": 9},
+        "conditional_rates": {"multi_kill": 0.4, "room_clear": 0.45},
+    }
+    artifact_path.write_text(json.dumps(data))
+    audited = study.audit_for(run_dir, proto, digest, "sure", 0)
+    assert audited["imitation_updates_by_skill"] == {"room_clear": 8}
+    assert audited["teacher_updates_by_pair"] == {"agent_1<-agent_0": 8}
+
+    records = []
+    for arm, base in (("gate", 0.45), ("sure", 0.51)):
+        for s in (0, 1, 2):
+            records.append({
+                "arm": arm,
+                "seed": s,
+                "budget": {
+                    "actual_env_transitions": 400_000,
+                    "total_imitation_updates": 240 if arm == "gate" else 120,
+                    "imitation_updates_by_skill": {"room_clear": 120},
+                },
+                "evaluation": {
+                    "stochastic": {"mean_clear_rate": base + 0.01 * s},
+                    "greedy": {"mean_clear_rate": 0.22 + 0.01 * s},
+                },
+            })
+    agg = study.aggregate_study(records)
+    assert agg["comparisons"]["stochastic"]["sure_minus_gate"]["difference"] == pytest.approx(0.06)
