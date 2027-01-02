@@ -12,7 +12,7 @@ CoffeeShop is an experimental framework for reinforcement learning agents that l
 
 ## What the experiments found
 
-All of these results except the last come from small toy worlds, mostly mazes, so they don't show that sharing works in larger environments.
+All of these results except those from Overcooked, Crafter and Isaac-RL come from small toy worlds, mostly mazes, so they don't show that sharing works in larger environments.
 
 **Picking the right steps to share took success from 0% to 98%.** In a maze with one hidden 15-step path, three blind agents learned from a pool that included an expert's steps. Only the way steps were picked from the pool changed:
 
@@ -33,6 +33,8 @@ Picking by surprise failed because nearly every pick was the same step, the last
 **In Crafter, sharing hurt.** Over a million steps, four agents that shared scored 3.7, against 4.9 for agents that made the same updates from their own experience and 5.1 with neither. Agents that shared ended up close to choosing at random, which fits the averaging problem above. These are means of 5 seeds. [Full results](results/crafter_sharing.md)
 
 **Choosing whom to copy undid that harm.** With earned trust, agents in Crafter scored 5.2, against 5.0 for agents that only reuse their own experience, a gain too small to be sure of with 5 seeds. [Full results](results/crafter_gate.md)
+
+**In Isaac-RL, earned trust looks promising, with only 3 seeds so far.** Agents trained briefly to clear single rooms of enemies. Those using earned trust cleared 50% of rooms they hadn't seen, against 40% for agents that only reuse their own experience. That lead disappears when agents always play their likeliest action. [Full results](results/isaac_sharing.md)
 
 ## How it works
 
