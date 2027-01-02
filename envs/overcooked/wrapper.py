@@ -24,12 +24,13 @@ class OvercookedSocialWrapper(SocialEnvWrapper):
     in the required dictionary format keyed by agent IDs.
     """
 
-    def __init__(self, layout_name: str = "cramped_room") -> None:
+    def __init__(self, layout_name: str = "cramped_room", render_mode: str | None = None) -> None:
         if OvercookedGridworld is None:
             raise ImportError(
                 "overcooked-ai is not installed. Add it to requirements or install manually."
             )
         self._agent_ids = ["agent_0", "agent_1"]
+        self.render_mode = render_mode
         self.horizon = 400
         self._step_count = 0
         self.mdp = OvercookedGridworld.from_layout_name(layout_name, horizon=self.horizon)
