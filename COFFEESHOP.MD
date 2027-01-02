@@ -289,7 +289,7 @@ A later test, on updated code, let agents choose whom to copy. With earned trust
 ### 6.7 Limitations
 
 - The positive maze results come from toy worlds with scripted experts, mostly with 3 to 8 seeds.
-- The Crafter result covers one setting of sharing, and its copying rate was tuned in the needle maze. Earned trust and the gate were tried on later code, without repeating the sharing arm. A scheduling bug, since fixed, made meetings irregular in the first fifth of those runs, equally in both arms that copy.
+- The Crafter result covers one setting of sharing, and its copying rate was tuned in the needle maze. Earned trust and the gate were tried on later code, without repeating the sharing arm. A scheduling bug, since fixed, made meetings irregular in the first fifth of the first runs, equally in both arms that copy.
 - The Overcooked results cover two kitchens, with one setting of each method. Only one of the two favored sharing over the own-experience control.
 - In that control, agents drew on a smaller pool of steps than in the sharing arm, so pool size was not separated from whose steps were copied. The p values are not adjusted for the number of comparisons.
 - The first two Overcooked tests also used the diversity mechanism of Section 5.2, here as a temporary ban on imitation for one agent at a time. Its contribution was not separated out.
