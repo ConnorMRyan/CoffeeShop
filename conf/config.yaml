@@ -34,6 +34,7 @@ run:
 
   checkpoint_interval: 50000      # save a checkpoint every N steps (rank-0 only)
   resume_checkpoint: null         # filename inside checkpoints/<run_id>/ to resume from, or null
+  tensorboard: true               # local rank-0 event files; false to disable
   metrics_flush_interval: 10000   # flush metrics to disk every N steps
 
   seed: 42
@@ -44,3 +45,4 @@ eval:
   checkpoint: null      # filename inside checkpoints/<run_id>/, or null for the latest
   deterministic: false  # true always takes the likeliest action; false samples, as in training
   seed: 1000000         # worlds other than the ones it trained in
+
