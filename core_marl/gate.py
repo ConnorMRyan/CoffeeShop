@@ -54,28 +54,71 @@ class SkillGate:
 
     def __init__(self, config: GateConfig | None = None) -> None:
         self.config = config or GateConfig()
-        self._episodes: Dict[str, deque] = {}  # agent: (reward, skills shown) for each recent episode
-        self._running: Dict[str, Tuple[float, frozenset]] = {}
+        # agent: (reward, skills shown, eligible skills or None, ineligible skills)
+        self._episodes: Dict[str, deque] = {}
+        self._running: Dict[str, Tuple[float, frozenset, frozenset | None, frozenset]] = {}
         self._skills: set = set()
         self._strength: Dict[Tuple[str, str, str], float] = {}  # learner, teacher, skill
         self._lessons: Dict[Tuple[str, str], Lesson] = {}  # learner, skill
+
+    @staticmethod
+    def _unpack_episode(ep: tuple) -> Tuple[float, frozenset, frozenset | None, frozenset]:
+        if len(ep) == 2:
+            return ep[0], ep[1], None, frozenset()
+        return ep[0], ep[1], ep[2], ep[3]
+
+    @staticmethod
+    def _opportunity_from_info(info: Dict[str, Any]) -> Tuple[frozenset | None, frozenset]:
+        eligible_raw = info.get("opportunities", info.get("eligible"))
+        eligible = frozenset(eligible_raw) if eligible_raw is not None else None
+        ineligible = frozenset(info.get("ineligible", ()))
+        # Opportunity-aware multi_kill guard when an environment reports enemy count
+        # (e.g. 1-enemy rooms cannot unlock multi_kill, so they must not dilute its rate).
+        enemy_count = info.get("initial_enemies", info.get("enemy_count"))
+        if enemy_count is not None and int(enemy_count) < 2:
+            ineligible = ineligible | {"multi_kill"}
+        return eligible, ineligible
 
     def watch(self, batch: Any) -> None:
         """Note the episodes in a batch of everyone's steps. Call once per meeting."""
         for t, rewards in enumerate(batch.rewards):
             for aid in batch.observations[t]:
                 info = (batch.infos[t] if batch.infos else {}).get(aid, {})
-                total, shown = self._running.get(aid, (0.0, frozenset()))
-                total, shown = total + info.get("raw_reward", rewards.get(aid, 0.0)), shown.union(info.get("unlocked", ()))
+                total, shown, eligible, ineligible = self._running.get(
+                    aid, (0.0, frozenset(), None, frozenset())
+                )
+                total = total + info.get("raw_reward", rewards.get(aid, 0.0))
+                shown = shown.union(info.get("unlocked", ()))
+                step_elig, step_inelig = self._opportunity_from_info(info)
+                if step_elig is not None:
+                    eligible = step_elig if eligible is None else (eligible | step_elig)
+                if step_inelig:
+                    ineligible = ineligible | step_inelig
                 if batch.terminated[t].get(aid) or batch.truncated[t].get(aid):
-                    self._episodes.setdefault(aid, deque(maxlen=self.config.window)).append((total, shown))
+                    # Any skill unlocked during the episode necessarily had an opportunity.
+                    final_elig = None if eligible is None else (eligible | shown)
+                    final_inelig = ineligible - shown
+                    self._episodes.setdefault(aid, deque(maxlen=self.config.window)).append(
+                        (total, shown, final_elig, final_inelig)
+                    )
                     self._skills |= shown
-                    total, shown = 0.0, frozenset()
-                self._running[aid] = total, shown
+                    total, shown, eligible, ineligible = 0.0, frozenset(), None, frozenset()
+                self._running[aid] = (total, shown, eligible, ineligible)
 
     def _levels(self, aid: str, skill: str) -> List[float]:
         episodes = self._episodes.get(aid, ())
-        return [r for r, _ in episodes] if skill == RETURN else [float(skill in shown) for _, shown in episodes]
+        if skill == RETURN:
+            return [self._unpack_episode(ep)[0] for ep in episodes]
+        out: List[float] = []
+        for ep in episodes:
+            _, shown, eligible, ineligible = self._unpack_episode(ep)
+            if skill not in shown:
+                if eligible is not None and skill not in eligible:
+                    continue
+                if skill in ineligible:
+                    continue
+            out.append(float(skill in shown))
+        return out
 
     def strength(self, aid: str, teacher: str, skill: str) -> float:
         return self._strength.get((aid, teacher, skill), 1.0)
@@ -142,8 +185,14 @@ class SkillGate:
                 "lessons": {k: (x.teacher, x.level, x.before, x.age) for k, x in self._lessons.items()}}
 
     def load_state_dict(self, state: Dict[str, Any]) -> None:
-        self._episodes = {a: deque(e, maxlen=self.config.window) for a, e in state["episodes"].items()}
-        self._running, self._skills = dict(state["running"]), set(state["skills"])
+        self._episodes = {
+            a: deque((self._unpack_episode(ep) for ep in e), maxlen=self.config.window)
+            for a, e in state["episodes"].items()
+        }
+        self._running = {
+            a: self._unpack_episode(v) for a, v in state["running"].items()
+        }
+        self._skills = set(state["skills"])
         self._strength = dict(state["strength"])
         self._lessons = {k: Lesson(*x) for k, x in state["lessons"].items()}
 
