@@ -26,6 +26,7 @@ class PPOConfig:
     bc_lr: float = 4e-3  # imitation step size at openness 1.0; see results/openness.md
     image_shape: Tuple[int, int, int] | None = None  # (channels, height, width): read observations as images
     defer_values: bool = False  # work out the values PPO needs in one batch, in update(), and not in act()
+    buffer_capacity: int = 4096  # per-agent rollout buffer capacity; must be >= run.horizon
 
 class ActorCritic(nn.Module):
     def __init__(self, obs_dim: int, act_dim: int, hidden_size: int,
@@ -58,6 +59,8 @@ class ActorCritic(nn.Module):
 
 class RolloutBuffer:
     def __init__(self, capacity: int = 2048, obs_shape: tuple = (96,), act_dim: int = 1):
+        if capacity <= 0:
+            raise ValueError(f"RolloutBuffer capacity must be positive, got {capacity}")
         self.capacity = capacity
         # Use MemoryMappedTensor for high-throughput zero-copy sharing
         self.data = TensorDict({
@@ -75,7 +78,10 @@ class RolloutBuffer:
         """``terminal`` marks the last step of an episode. If the episode was only cut short, by a time
         limit say, ``cut_obs`` is the observation after that step, so that what it was still worth counts."""
         if self.ptr >= self.capacity:
-            return # Full
+            raise RuntimeError(
+                f"RolloutBuffer capacity ({self.capacity}) exceeded; "
+                "increase PPOConfig.buffer_capacity to at least the rollout horizon."
+            )
         self.data["obs"][self.ptr] = torch.as_tensor(obs)
         self.data["act"][self.ptr] = torch.as_tensor(act)
         self.data["rew"][self.ptr] = torch.as_tensor(reward)
@@ -224,7 +230,10 @@ class PPOAgent:
     def store_transition(self, aid: str, obs: Any, act: int, reward: float, val: float, logp: float, terminal: bool,
                          cut_obs: Any = None):
         if aid not in self.buffers:
-            self.buffers[aid] = RolloutBuffer(capacity=4096, obs_shape=self._obs_shape)
+            self.buffers[aid] = RolloutBuffer(
+                capacity=self.config.buffer_capacity,
+                obs_shape=self._obs_shape,
+            )
         self.buffers[aid].store(obs, act, reward, val, logp, terminal, cut_obs)
 
     def behavior_cloning_update(self, aid: str, obs_batch: torch.Tensor, act_batch: torch.Tensor, omega: Any) -> torch.Tensor:
@@ -274,9 +283,9 @@ class PPOAgent:
             last_val = last_vals.get(aid, 0.0) if last_vals else 0.0
             data = buf.get(self.config.gamma, self.config.lam, last_val=last_val, cut_vals=self._cut_values(buf))
             
-            # Per-agent advantage normalization
+            # Per-agent advantage normalization (population std avoids NaN on 1-step rollouts)
             adv = data['adv']
-            data['adv'] = (adv - adv.mean()) / (adv.std() + 1e-8)
+            data['adv'] = (adv - adv.mean()) / (adv.std(unbiased=False) + 1e-8)
             
             # Convert dict to TensorDict
             td = TensorDict({
