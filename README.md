@@ -109,3 +109,38 @@ uv run pytest tests/
 ## More
 
 CoffeeShop is by [Connor Ryan](https://connorryan.dev), under the [Apache 2.0 license](LICENSE).
+
+
+### Live training curves (TensorBoard)
+
+TensorBoard records local scalar event files by default on rank 0 only. Start
+training as usual, then open a second terminal in the *same repository*:
+
+```bash
+tensorboard --logdir outputs --host 127.0.0.1 --port 6006
+```
+
+Open [http://localhost:6006](http://localhost:6006) in your browser. For a
+custom Hydra output directory, point `--logdir` at that directory instead.
+Each invocation (including a resumed run) gets its own
+`outputs/<date>/<time>/tensorboard/session-*/` directory; the horizontal axis is
+the original world-step number, not a guessed per-agent transition count.
+A selected rank-zero run represents that rank's worlds, not a distributed aggregate.
+
+- `rollout/` and `episodes/` show a last-100-step reward sum and rolling
+  episode return/length every 100 world steps (including the last step).
+  Clear rate is emitted only for completed episodes whose wrapper explicitly
+  reports a room-clear opportunity, alongside its eligible denominator.
+  A missing rate means no known eligible episodes; it does not mean zero wins.
+- `ppo/` logs per-agent policy and value losses at PPO updates.
+- `meeting/`, `imitation/`, `teachers/`, `gate/`, and `trust/` log at
+  actual social meetings. Optimizer calls count completed imitation calls
+  (including any zero-learning-rate calls; the study audit separately counts
+  effective calls). Unrestricted-source copies are labeled separately.
+
+Disable the writer with `run.tensorboard=false`. No server is started by
+training and no TensorBoard events are uploaded. If TensorBoard is missing or
+writes fail, training continues without the writer. The existing episode JSONL,
+Parquet metrics, checkpoints, and study audit remain authoritative. Frozen
+studies pin source and config hashes: finish an existing study on its pinned
+checkout before upgrading, and generate a new protocol for future studies.

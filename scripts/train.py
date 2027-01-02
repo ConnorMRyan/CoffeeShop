@@ -17,7 +17,7 @@ from omegaconf import DictConfig, OmegaConf
 # Find the repo's own packages when run as a file, without installing the project
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from utils import get_logger, Metrics  # noqa: E402
+from utils import get_logger, Metrics, TBWriter  # noqa: E402
 from agents.ppo import update_together  # noqa: E402
 from models.common import ImageNet  # noqa: E402
 from utils.checkpointing import Checkpointer  # noqa: E402
@@ -305,204 +305,237 @@ def main(cfg: DictConfig) -> None:
     bc_updates = {aid: 0 for aid in actors}
     bc_zero_lr_updates = {aid: 0 for aid in actors}
     meetings = 0
-    for t in range(resume_step, cfg.run.steps):
-        if ahead and t == played_until:
-            next_update = (t // cfg.run.horizon + 1) * cfg.run.horizon
-            played_until = min(cfg.run.steps, next_update, next_meeting)
-            env.play_ahead({aid: agent.model.actor for aid, agent in agents.items()}, played_until - t)
+    with TBWriter(Path(output_dir) / "tensorboard", enabled=cfg.run.get("tensorboard", True), rank=rank) as tb:
+        for t in range(resume_step, cfg.run.steps):
+            if ahead and t == played_until:
+                next_update = (t // cfg.run.horizon + 1) * cfg.run.horizon
+                played_until = min(cfg.run.steps, next_update, next_meeting)
+                env.play_ahead({aid: agent.model.actor for aid, agent in agents.items()}, played_until - t)
 
-        # 1. Actors act
-        env_actions = {}
-        act_info_dict = {}
-        planned = env.planned_actions() if ahead else None
+            # 1. Actors act
+            env_actions = {}
+            act_info_dict = {}
+            planned = env.planned_actions() if ahead else None
 
-        for aid, actor in actors.items():
-            act_info = planned[aid] if ahead else actor.act(obs[aid])
-            if act_info is not None:
-                act_info_dict[aid] = act_info
-                env_actions[aid] = act_info["action"]
+            for aid, actor in actors.items():
+                act_info = planned[aid] if ahead else actor.act(obs[aid])
+                if act_info is not None:
+                    act_info_dict[aid] = act_info
+                    env_actions[aid] = act_info["action"]
 
-        # 2. Env step
-        next_obs, rewards, terminated, truncated, infos = mediator.step(env_actions)
-        if not env.independent_episodes and (any(terminated.values()) or any(truncated.values())):
-            # Everyone is reset below, so this is the last step of every agent's episode
-            truncated = {aid: truncated[aid] or not terminated[aid] for aid in truncated}
+            # 2. Env step
+            next_obs, rewards, terminated, truncated, infos = mediator.step(env_actions)
+            if not env.independent_episodes and (any(terminated.values()) or any(truncated.values())):
+                # Everyone is reset below, so this is the last step of every agent's episode
+                truncated = {aid: truncated[aid] or not terminated[aid] for aid in truncated}
 
-        # 3. Store local transitions for PPO AND for social sharing
-        done = {aid: terminated[aid] or truncated[aid] for aid in mediator.agent_ids}
-        if episodes:
-            episodes.add(t + 1, mediator.raw_rewards, done, infos)
-        local_buffer.add(obs, env_actions, rewards, terminated, truncated, next_obs, infos)
+            # 3. Store local transitions for PPO AND for social sharing
+            done = {aid: terminated[aid] or truncated[aid] for aid in mediator.agent_ids}
+            if episodes:
+                episodes.add(t + 1, mediator.raw_rewards, done, infos)
+            local_buffer.add(obs, env_actions, rewards, terminated, truncated, next_obs, infos)
 
-        for aid in mediator.agent_ids:
-            if aid in act_info_dict:
-                agents[aid].store_transition(
-                    aid=aid, obs=obs[aid], act=act_info_dict[aid]["action"],
-                    reward=rewards[aid], val=act_info_dict[aid]["val"],
-                    logp=act_info_dict[aid]["logp"], terminal=done[aid],
-                    cut_obs=next_obs[aid] if truncated[aid] and not terminated[aid] else None,
-                )
-
-        # 4. Trigger PPO Update
-        if (t + 1) % cfg.run.horizon == 0:
-            torch.set_num_threads(all_threads)
-            for losses in update_together(agents, next_obs):
-                metrics.update(losses)
-
-            # Sync model parameters across ranks after each PPO update.
-            # We avoid DDP hooks (which break BC backward); sync param data instead.
-            if world_size > 1:
-                for agent in agents.values():
-                    for param in agent.model.parameters():
-                        dist.all_reduce(param.data, op=dist.ReduceOp.AVG)
-
-        # 5. The Meeting (Asynchronous Social Sharing)
-        if t + 1 == next_meeting:
-            meetings += 1
-            next_meeting = meeting_after(t + 1, resume_step, mtg_start, mtg_end, mtg_warmup)
-            torch.set_num_threads(all_threads)
-            batch_to_share = local_buffer.export()
-            local_buffer.clear()
-
-            steps, ratings, outcomes, critic_loss = mediator.rate_experience(batch_to_share)
-            gossip = mediator.gossip_factor()
-            metrics.update({"mediator_critic_loss": critic_loss, "gossip_factor": gossip})
-            shared_buffer.add(ratings, timestamp=t, batch=steps, outcomes=outcomes)
-
-            if picker:
-                picker.watch(batch_to_share)
-
-            # With earned trust, each agent copies one teacher at a time, or nobody
-            teachers = {aid: trust.teacher(aid, mediator.averages()) for aid in actors} if trust else {}
-            if trust:
-                metrics.update({f"{aid}_trust": value for aid, value in trust.trust.items()})
-
-            # With the gate, an agent copies whoever is ahead of it at some skill, at that skill only
-            if gate:
-                gate.watch(batch_to_share)
-            plans = {aid: gate.lessons(aid) for aid in actors} if gate else {}
-            for aid, plan in plans.items():
-                metrics.update({f"{aid}_lessons": len(plan),
-                                f"{aid}_strength": sum(x[2] for x in plan) / len(plan) if plan else 0.0})
-
-            # Openness 0 turns sharing off, so there is nothing to do
-            for _ in range(cfg.run.get("imitation_steps", 8) if cfg.run.get("openness", 0.2) > 0 else 0):
-                for aid, actor in actors.items():
-                    if trust and teachers[aid] is None:
-                        continue
-                    teacher, skill, strength = aid if copy_from == "self" else teachers.get(aid), RETURN, 1.0
-                    if gate:
-                        if not plans[aid]:
-                            continue
-                        teacher, skill, strength = plans[aid][np.random.randint(len(plans[aid]))]
-                    picked = shared_buffer.sample(n=32, min_outcome=mediator.baseline(aid) if skill == RETURN else -np.inf,
-                                                  source=teacher, weigh=picker.weigher(aid) if picker else None,
-                                                  skill=None if skill == RETURN else skill)
-                    if not picked.observations:
-                        continue  # nothing shared is worth this agent copying yet
-                    flat_obs = np.stack([o for row in picked.observations for o in row.values()])
-                    flat_acts = np.stack([a for row in picked.actions for a in row.values()])
-                    device = actor.agent.device
-                    loss = actor.imitate(
-                        torch.as_tensor(flat_obs, dtype=torch.float32, device=device),
-                        torch.as_tensor(flat_acts, dtype=torch.long, device=device),
-                        gossip=gossip * strength,
+            for aid in mediator.agent_ids:
+                if aid in act_info_dict:
+                    agents[aid].store_transition(
+                        aid=aid, obs=obs[aid], act=act_info_dict[aid]["action"],
+                        reward=rewards[aid], val=act_info_dict[aid]["val"],
+                        logp=act_info_dict[aid]["logp"], terminal=done[aid],
+                        cut_obs=next_obs[aid] if truncated[aid] and not terminated[aid] else None,
                     )
-                    if study_audit:
-                        opt = getattr(actor.agent, "bc_optimizer", None)
-                        if opt is None or not math.isfinite(float(loss)):
-                            raise RuntimeError("Imitation did not complete a finite optimizer update")
-                        # SocialActor.imitate returns only after opt.step().
-                        # Zero-LR optimizer calls are counted separately.
-                        if any(float(g["lr"]) != 0.0 for g in opt.param_groups):
-                            bc_updates[aid] += 1
-                        else:
-                            bc_zero_lr_updates[aid] += 1
-                    metrics.update({f"{aid}_bc_loss": loss, f"{aid}_omega": actor.get_omega()})
 
-        torch.set_num_threads(1)
+            # 4. Trigger PPO Update
+            if (t + 1) % cfg.run.horizon == 0:
+                torch.set_num_threads(all_threads)
+                for aid, losses in zip(agents, update_together(agents, next_obs)):
+                    metrics.update(losses)
+                    if tb.active:
+                        tb.add_scalars({f"ppo/{aid}/{k}": v for k, v in losses.items()}, t + 1)
 
-        # ── Logging ──────────────────────────────────────────────────────────
-        metrics.update({"reward": sum(rewards.values())})
+                # Sync model parameters across ranks after each PPO update.
+                # We avoid DDP hooks (which break BC backward); sync param data instead.
+                if world_size > 1:
+                    for agent in agents.values():
+                        for param in agent.model.parameters():
+                            dist.all_reduce(param.data, op=dist.ReduceOp.AVG)
 
-        if (t + 1) % 100 == 0:
-            log.info({"step": t + 1, **metrics.mean(), **(episodes.summary() if episodes else {})})
+            # 5. The Meeting (Asynchronous Social Sharing)
+            if t + 1 == next_meeting:
+                meetings += 1
+                next_meeting = meeting_after(t + 1, resume_step, mtg_start, mtg_end, mtg_warmup)
+                torch.set_num_threads(all_threads)
+                batch_to_share = local_buffer.export()
+                local_buffer.clear()
 
-        # Flush metrics to disk periodically so a crash doesn't wipe the history
-        # and so in-memory accumulation stays bounded over 1B steps.
-        if (t + 1) % metrics_flush_interval == 0:
-            metrics.flush(metrics_path)
+                steps, ratings, outcomes, critic_loss = mediator.rate_experience(batch_to_share)
+                gossip = mediator.gossip_factor()
+                metrics.update({"mediator_critic_loss": critic_loss, "gossip_factor": gossip})
+                tb.add_scalars({"meeting/critic_loss": critic_loss, "meeting/gossip_factor": gossip}, t + 1)
+                meeting_bc = {aid: [] for aid in actors} if tb.active else {}
+                teacher_counts = {}  # actual successful imitation calls, by destination/source
+                shared_buffer.add(ratings, timestamp=t, batch=steps, outcomes=outcomes)
 
-        # ── Checkpointing ────────────────────────────────────────────────────
-        if is_main_process and ((t + 1) % checkpoint_interval == 0 or
-                                (study_audit and t + 1 == cfg.run.steps)):
-            checkpointer.save(
-                {
-                    "agents": {
-                        aid: {
-                            "model":        agent.model.state_dict(),
-                            "optimizer":    agent.optimizer.state_dict(),
-                            "bc_optimizer": agent.bc_optimizer.state_dict(),
-                        }
-                        for aid, agent in agents.items()
+                if picker:
+                    picker.watch(batch_to_share)
+
+                # With earned trust, each agent copies one teacher at a time, or nobody
+                teachers = {aid: trust.teacher(aid, mediator.averages()) for aid in actors} if trust else {}
+                if trust:
+                    metrics.update({f"{aid}_trust": value for aid, value in trust.trust.items()})
+                    if tb.active:
+                        tb.add_scalars({f"trust/{aid}/score": value for aid, value in trust.trust.items()}, t + 1)
+                        tb.add_scalar("trust/learners_with_teacher", sum(v is not None for v in teachers.values()), t + 1)
+
+                # With the gate, an agent copies whoever is ahead of it at some skill, at that skill only
+                if gate:
+                    gate.watch(batch_to_share)
+                plans = {aid: gate.lessons(aid) for aid in actors} if gate else {}
+                for aid, plan in plans.items():
+                    metrics.update({f"{aid}_lessons": len(plan),
+                                    f"{aid}_strength": sum(x[2] for x in plan) / len(plan) if plan else 0.0})
+
+                if tb.active:
+                    for aid, plan in plans.items():
+                        tb.add_scalar(f"gate/{aid}/lessons", len(plan), t + 1)
+                        tb.add_scalar(f"gate/{aid}/mean_strength", sum(x[2] for x in plan) / len(plan) if plan else 0.0, t + 1)
+                # Openness 0 turns sharing off, so there is nothing to do
+                for _ in range(cfg.run.get("imitation_steps", 8) if cfg.run.get("openness", 0.2) > 0 else 0):
+                    for aid, actor in actors.items():
+                        if trust and teachers[aid] is None:
+                            continue
+                        teacher, skill, strength = aid if copy_from == "self" else teachers.get(aid), RETURN, 1.0
+                        if gate:
+                            if not plans[aid]:
+                                continue
+                            teacher, skill, strength = plans[aid][np.random.randint(len(plans[aid]))]
+                        picked = shared_buffer.sample(n=32, min_outcome=mediator.baseline(aid) if skill == RETURN else -np.inf,
+                                                      source=teacher, weigh=picker.weigher(aid) if picker else None,
+                                                      skill=None if skill == RETURN else skill)
+                        if not picked.observations:
+                            continue  # nothing shared is worth this agent copying yet
+                        flat_obs = np.stack([o for row in picked.observations for o in row.values()])
+                        flat_acts = np.stack([a for row in picked.actions for a in row.values()])
+                        device = actor.agent.device
+                        loss = actor.imitate(
+                            torch.as_tensor(flat_obs, dtype=torch.float32, device=device),
+                            torch.as_tensor(flat_acts, dtype=torch.long, device=device),
+                            gossip=gossip * strength,
+                        )
+                        if study_audit:
+                            opt = getattr(actor.agent, "bc_optimizer", None)
+                            if opt is None or not math.isfinite(float(loss)):
+                                raise RuntimeError("Imitation did not complete a finite optimizer update")
+                            # SocialActor.imitate returns only after opt.step().
+                            # Zero-LR optimizer calls are counted separately.
+                            if any(float(g["lr"]) != 0.0 for g in opt.param_groups):
+                                bc_updates[aid] += 1
+                            else:
+                                bc_zero_lr_updates[aid] += 1
+                        metrics.update({f"{aid}_bc_loss": loss, f"{aid}_omega": actor.get_omega()})
+                        if tb.active:
+                            meeting_bc[aid].append(float(loss))
+                            key = (aid, teacher if teacher is not None else "unrestricted")
+                            teacher_counts[key] = teacher_counts.get(key, 0) + 1
+                if tb.active:
+                    for aid, values in meeting_bc.items():
+                        tb.add_scalar(f"imitation/{aid}/optimizer_calls", len(values), t + 1)
+                        if values:
+                            tb.add_scalar(f"imitation/{aid}/mean_bc_loss", sum(values) / len(values), t + 1)
+                        tb.add_scalar(f"imitation/{aid}/omega", actors[aid].get_omega(), t + 1)
+                    for (aid, teacher), count in teacher_counts.items():
+                        tb.add_scalar(f"teachers/{aid}/from_{teacher}_calls", count, t + 1)
+
+            torch.set_num_threads(1)
+
+            # ── Logging ──────────────────────────────────────────────────────────
+            metrics.update({"reward": sum(rewards.values())})
+            tb.observe(sum(rewards.values()), done, infos)
+            if (t + 1) % 100 == 0 or t + 1 == cfg.run.steps:
+                summary = episodes.summary() if episodes and tb.active else {}
+                if cfg.env.name != "crafter":
+                    summary.pop("crafter_score", None)
+                tb.periodic(t + 1, summary)
+
+            if (t + 1) % 100 == 0:
+                log.info({"step": t + 1, **metrics.mean(), **(episodes.summary() if episodes else {})})
+
+            # Flush metrics to disk periodically so a crash doesn't wipe the history
+            # and so in-memory accumulation stays bounded over 1B steps.
+            if (t + 1) % metrics_flush_interval == 0:
+                metrics.flush(metrics_path)
+                tb.flush()
+
+            # ── Checkpointing ────────────────────────────────────────────────────
+            if is_main_process and ((t + 1) % checkpoint_interval == 0 or
+                                    (study_audit and t + 1 == cfg.run.steps)):
+                checkpointer.save(
+                    {
+                        "agents": {
+                            aid: {
+                                "model":        agent.model.state_dict(),
+                                "optimizer":    agent.optimizer.state_dict(),
+                                "bc_optimizer": agent.bc_optimizer.state_dict(),
+                            }
+                            for aid, agent in agents.items()
+                        },
+                        "mediator_critic":   mediator.critic,
+                        "mediator_optimizer": mediator.optimizer,
+                        "mediator_stats":    mediator.stats_state(),
+                        "trust":             trust.state_dict() if trust else None,
+                        "gate":              gate.state_dict() if gate else None,
+                        "picker":            picker.state_dict() if picker else None,
+                        "step":              t + 1,
+                        "rng_torch":         torch.get_rng_state(),
+                        "rng_numpy":         np.random.get_state(),
                     },
-                    "mediator_critic":   mediator.critic,
-                    "mediator_optimizer": mediator.optimizer,
-                    "mediator_stats":    mediator.stats_state(),
-                    "trust":             trust.state_dict() if trust else None,
-                    "gate":              gate.state_dict() if gate else None,
-                    "picker":            picker.state_dict() if picker else None,
-                    "step":              t + 1,
-                    "rng_torch":         torch.get_rng_state(),
-                    "rng_numpy":         np.random.get_state(),
-                },
-                filename=f"checkpoint_{t + 1}.pt",
-            )
-            checkpointer._gcs_upload(episodes_path, "episodes.jsonl")
+                    filename=f"checkpoint_{t + 1}.pt",
+                )
+                checkpointer._gcs_upload(episodes_path, "episodes.jsonl")
 
-        obs = next_obs
-        if env.independent_episodes:
-            obs = {aid: env.reset_agent(aid) if done[aid] else o for aid, o in obs.items()}
-        elif any(done.values()):
-            obs, infos = mediator.reset()
+            obs = next_obs
+            if env.independent_episodes:
+                obs = {aid: env.reset_agent(aid) if done[aid] else o for aid, o in obs.items()}
+            elif any(done.values()):
+                obs, infos = mediator.reset()
 
-    # Final flush of any remaining metrics
-    metrics.flush(metrics_path)
-    if study_audit:
-        budget = env.budget_summary()
-        expected = {aid: int(cfg.run.steps) for aid in agents}
-        if budget["agent_env_steps"] != expected or budget["total_env_steps"] != sum(expected.values()):
-            raise RuntimeError("Wrapper counters disagree with the frozen study budget")
-        final = Path(ckpt_dir) / f"checkpoint_{cfg.run.steps}.pt"
-        if not final.is_file():
-            raise RuntimeError("Final study checkpoint missing")
-        h = hashlib.sha256()
-        with final.open("rb") as f:
-            for chunk in iter(lambda: f.read(1024 * 1024), b""):
-                h.update(chunk)
-        from experiments.isaac_sharing import runtime_fingerprint
-        artifact = {
-            "runtime_fingerprint": runtime_fingerprint(),
-            "schema": "coffeeshop-study-training-v1", "complete": True,
-            "protocol_sha256": cfg.run.study_protocol_sha,
-            "arm": cfg.run.study_arm, "seed": int(cfg.run.seed),
-            "config": OmegaConf.to_container(cfg, resolve=True),
-            "actual_batched": bool(env._use_batch),
-            "actual_shared_reward": bool(mediator_cfg.shared_reward),
-            "wrapper_budget": budget, "meetings": meetings,
-            "imitation_updates_by_agent": bc_updates,
-            "zero_lr_imitation_updates_by_agent": bc_zero_lr_updates,
-            "checkpoint": final.name, "checkpoint_sha256": h.hexdigest(),
-        }
-        # Only written after loop, final checkpoint and metrics flush succeeded.
-        mediator.close()
-        path = Path(ckpt_dir) / "study_audit.json"
-        with path.open("x", encoding="utf-8") as f:
-            json.dump(artifact, f, indent=2, allow_nan=False)
-            f.write("\n")
-    else:
-        mediator.close()
-    log.info("Training complete.")
+        # Final flush of any remaining metrics
+        metrics.flush(metrics_path)
+        if study_audit:
+            budget = env.budget_summary()
+            expected = {aid: int(cfg.run.steps) for aid in agents}
+            if budget["agent_env_steps"] != expected or budget["total_env_steps"] != sum(expected.values()):
+                raise RuntimeError("Wrapper counters disagree with the frozen study budget")
+            final = Path(ckpt_dir) / f"checkpoint_{cfg.run.steps}.pt"
+            if not final.is_file():
+                raise RuntimeError("Final study checkpoint missing")
+            h = hashlib.sha256()
+            with final.open("rb") as f:
+                for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                    h.update(chunk)
+            from experiments.isaac_sharing import runtime_fingerprint
+            artifact = {
+                "runtime_fingerprint": runtime_fingerprint(),
+                "schema": "coffeeshop-study-training-v1", "complete": True,
+                "protocol_sha256": cfg.run.study_protocol_sha,
+                "arm": cfg.run.study_arm, "seed": int(cfg.run.seed),
+                "config": OmegaConf.to_container(cfg, resolve=True),
+                "actual_batched": bool(env._use_batch),
+                "actual_shared_reward": bool(mediator_cfg.shared_reward),
+                "wrapper_budget": budget, "meetings": meetings,
+                "imitation_updates_by_agent": bc_updates,
+                "zero_lr_imitation_updates_by_agent": bc_zero_lr_updates,
+                "checkpoint": final.name, "checkpoint_sha256": h.hexdigest(),
+            }
+            # Only written after loop, final checkpoint and metrics flush succeeded.
+            mediator.close()
+            path = Path(ckpt_dir) / "study_audit.json"
+            with path.open("x", encoding="utf-8") as f:
+                json.dump(artifact, f, indent=2, allow_nan=False)
+                f.write("\n")
+        else:
+            mediator.close()
+        log.info("Training complete.")
 
 if __name__ == "__main__":
     main()
+
