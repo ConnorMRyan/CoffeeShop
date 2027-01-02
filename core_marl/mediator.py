@@ -10,6 +10,7 @@ import torch
 import torch.nn as nn
 
 from envs import SocialEnvWrapper
+from core_marl.gate import leads_to
 from core_marl.experience_buffer import ExperienceBatch
 from models.common import ImageNet
 
@@ -231,11 +232,13 @@ class CoffeeShopMediator:
                     ret = 0.0
                 ret = earned[i] + self.config.gamma * ret
                 worth[i] = max(0.0, ret - v[i])
-            for t, w in zip(times, worth):
+            unlocked = [(batch.infos[t].get(aid, {}) if batch.infos else {}).get("unlocked", ()) for t in times]
+            ends = [batch.terminated[t].get(aid, False) or batch.truncated[t].get(aid, False) for t in times]
+            for t, skills in zip(times, leads_to(unlocked, ends)):
                 for name in ("observations", "actions", "rewards", "terminated", "truncated"):
                     getattr(steps, name).append({aid: getattr(batch, name)[t][aid]})
                 steps.next_observations.append({aid: batch.next_observations[t].get(aid, batch.observations[t][aid])})
-                steps.infos.append({})
+                steps.infos.append({aid: {"leads_to": skills}} if skills else {})
             ratings += worth
         _, loss = self.evaluate_and_prioritize(batch)
         average = self._population_average()

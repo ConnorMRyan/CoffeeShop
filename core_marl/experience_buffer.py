@@ -133,18 +133,22 @@ class SharedExperienceBuffer:
         return self._to_batch(heapq.nlargest(n, self._storage, key=effective_priority))
 
     def sample(self, n: int = 32, min_outcome: float = -math.inf,
-               source: str | None = None, weigh: Callable[[bytes], float] | None = None) -> ExperienceBatch:
+               source: str | None = None, weigh: Callable[[bytes], float] | None = None,
+               skill: str | None = None) -> ExperienceBatch:
         """Draw ``n`` memories at random, in proportion to their decayed priority.
 
         Memories from episodes that earned less than ``min_outcome`` are left out,
         and so is everyone but ``source`` if it is given. ``weigh`` multiplies each
         memory's chance, given its key; 0 rules it out (see ``AdvicePicker``).
 
+        ``skill`` keeps only the steps that led up to unlocking it (see ``SkillGate``).
+
         Memories with no priority are never drawn, so the batch is empty when
         nothing in the buffer is worth sharing.
         """
         ranks = np.array([
-            m.rank if m.outcome >= min_outcome and (source is None or source in m.data[0]) else -math.inf
+            m.rank if m.outcome >= min_outcome and (source is None or source in m.data[0])
+            and (skill is None or any(skill in info.get("leads_to", ()) for info in m.data[6].values())) else -math.inf
             for m in self._storage
         ])
         if weigh is not None:

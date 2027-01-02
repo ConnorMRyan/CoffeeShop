@@ -3,6 +3,8 @@
 - sharing: agents copy the best-rated steps of everyone's experience
 - own: the same number of extra updates, with steps picked the same way, from an agent's own experience only
 - none: no extra updates
+- trust: as sharing, but with earned trust, so that an agent copies one peer at a time, who does better than it does
+- gate: as sharing, but an agent copies a peer only at an achievement where that peer is ahead (core_marl/gate.py)
 
     python experiments/crafter_sharing.py train --group sharing --seed 0 --steps 1000000
     python experiments/crafter_sharing.py score checkpoints --steps 1000000 --out results/crafter_sharing.json
@@ -12,6 +14,9 @@
 
 The main measure, chosen before the first run, is Crafter's score over every episode of the whole
 run, all four agents together. The main comparison is sharing against own.
+The trust group was added after those results. Its main comparison, also chosen before its first
+run, is trust against own. The gate group came last. Its main comparison, chosen before its first run
+and before any trust result was in, is gate against the own runs made alongside trust.
 """
 from __future__ import annotations
 
@@ -29,8 +34,11 @@ sys.path.insert(0, str(ROOT))
 
 from utils.episodes import crafter_score, read_episodes  # noqa: E402
 
-GROUPS = {"sharing": ["run.copy_from=everyone"], "own": ["run.copy_from=self"], "none": ["run.openness=0"]}
-COMPARISONS = [("sharing", "own"), ("sharing", "none"), ("own", "none")]
+GROUPS = {"sharing": ["run.copy_from=everyone"], "own": ["run.copy_from=self"], "none": ["run.openness=0"],
+          "trust": ["mediator.earned_trust=true"],
+          "gate": ["mediator.skill_gate=true"]}
+COMPARISONS = [("sharing", "own"), ("sharing", "none"), ("own", "none"), ("trust", "own"), ("trust", "sharing"),
+               ("gate", "own"), ("gate", "trust"), ("gate", "sharing")]
 ACHIEVEMENTS = (
     "collect_coal collect_diamond collect_drink collect_iron collect_sapling collect_stone collect_wood "
     "defeat_skeleton defeat_zombie eat_cow eat_plant make_iron_pickaxe make_iron_sword make_stone_pickaxe "
@@ -125,7 +133,13 @@ def look_inside(run: Path, steps: int, play: int = 1500) -> dict:
     pairs = [(probs[i] - probs[j]).abs().sum(-1).mean().item() / 2 for i, j in itertools.combinations(range(len(probs)), 2)]
     metrics = pl.read_parquet(run / "metrics_rank0.parquet")
     copying = [metrics[c].drop_nulls().drop_nans().to_numpy() for c in metrics.columns if c.endswith("_bc_loss")]
+    trust = {c: [float(x.mean()) for x in np.array_split(metrics[c].drop_nulls().drop_nans().to_numpy(), 10)]
+             for c in metrics.columns if c.endswith(("_trust", "_lessons", "_strength"))}
+    meetings = len(metrics["gossip_factor"].drop_nulls().drop_nans()) if "gossip_factor" in metrics.columns else 0
     return {
+        "trust": trust,
+        # Share of the possible copying updates that were made. An agent skips them when it has nobody to copy
+        "copied": sum(len(c) for c in copying) / (8 * meetings * len(actors)) if meetings else 0.0,
         "entropy": entropy,
         "disagreement": float(np.mean(pairs)),
         "copying_loss": [float(np.mean([part.mean() for part in parts])) for parts in zip(*(np.array_split(c, 4) for c in copying))],

@@ -303,6 +303,7 @@ A check made after seeing the scores suggests why. At the end, the policies of a
 - Two routes: [`results/two_routes.md`](results/two_routes.md) and [`results/strategies.md`](results/strategies.md)
 - Learned and fixed openness: [`results/learned_openness.md`](results/learned_openness.md)
 - Crafter: [`results/crafter_sharing.md`](results/crafter_sharing.md)
+- A gate that copies only from agents that are ahead: [`results/gate.md`](results/gate.md)
 - Overcooked: [results by seed](experiments/sharing_comparison/RESULTS.md) and [code](experiments/sharing_comparison/README.md), with the runs of the [first](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53055658180), [second](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53078698347), [third](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53099298911) and [fourth](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53146272608) tests
 
 ---

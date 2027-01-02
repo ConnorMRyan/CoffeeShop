@@ -30,6 +30,8 @@ Does learning how open to be beat a fixed setting, as the paper claims? See [lea
 
 Does sharing help in a bigger world? No, it hurt: [crafter_sharing.md](crafter_sharing.md).
 
+Can copying switch itself off when nobody is ahead? Mostly yes, in small worlds: [gate.md](gate.md).
+
 ## Overcooked — cramped_room
 
 | Run | Settings | Seed | Steps | Mean Reward | Notes |
