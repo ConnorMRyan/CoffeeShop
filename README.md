@@ -30,6 +30,8 @@ Picking by surprise failed because nearly every pick was the same step, the last
 
 **In Overcooked, sharing helped only where agents need each other.** In a kitchen where neither cook can score alone, sharing whole routes averaged 59 points, against 33 for agents that made the same updates from their own experience and 31 with neither. In an easier kitchen, learning from their own experience did far better than sharing, 135 against 66. These are means of 10 seeds. [Section 6.2 of the paper](COFFEESHOP.MD#62-overcooked-ai)
 
+**In Crafter, sharing hurt.** Over a million steps, four agents that shared scored 3.7, against 4.9 for agents that made the same updates from their own experience and 5.1 with neither. Agents that shared ended up close to choosing at random, which fits the averaging problem above. These are means of 5 seeds. [Full results](results/crafter_sharing.md)
+
 ## How it works
 
 1. Each agent plays and learns with its own PPO network.
@@ -92,7 +94,7 @@ To add an environment, subclass `SocialEnvWrapper` in `envs/base.py` and add it 
 
 ## Not finished
 
-- There are no scored Crafter or NetHack results. NetHack has a single agent, so sharing does nothing there.
+- There are no NetHack results. It has a single agent, so sharing does nothing there.
 - Learned openness, where agents set their own, isn't part of training yet. In toy mazes it protects against bad agents that turn up late, but otherwise a fixed setting does as well or better. [Results](results/learned_openness.md)
 - The AIsaac environment is a placeholder.
 

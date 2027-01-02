@@ -1,0 +1,68 @@
+name: Crafter sharing study
+
+# Trains four agents in Crafter with sharing, with the same updates from their own
+# experience, and with neither. See experiments/crafter_sharing.py.
+on:
+  workflow_dispatch:
+    inputs:
+      steps: { description: "Steps per agent", default: "1000000" }
+      seeds: { description: "Seeds, as a JSON list", default: "[0, 1, 2, 3, 4]" }
+
+permissions:
+  contents: read
+
+env:
+  STEPS: ${{ inputs.steps }}
+
+jobs:
+  train:
+    name: ${{ matrix.group }}, seed ${{ matrix.seed }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    strategy:
+      fail-fast: false
+      max-parallel: 15   # leaves room for the repository's other checks (the limit is 20)
+      matrix:
+        group: [sharing, own, none]
+        seed: ${{ fromJSON(inputs.seeds) }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with: { python-version: "3.12" }
+      - run: uv sync --extra crafter --locked
+      - name: Train
+        timeout-minutes: 340   # leaves time to save an unfinished run
+        run: uv run --no-sync python experiments/crafter_sharing.py train --group ${{ matrix.group }} --seed ${{ matrix.seed }} --steps "$STEPS"
+      - name: Keep only the last checkpoint
+        if: always()
+        run: |
+          cd checkpoints/crafter-${{ matrix.group }}-${{ matrix.seed }}
+          ls -v checkpoint_*.pt | head -n -1 | xargs -r rm
+          cp "$GITHUB_WORKSPACE"/outputs/*/*/metrics_rank0.parquet . || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: crafter-${{ matrix.group }}-${{ matrix.seed }}
+          path: checkpoints/
+          retention-days: 90
+
+  score:
+    needs: train
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v4
+        with: { pattern: "crafter-*", path: checkpoints, merge-multiple: true }
+      - run: |
+          uv sync --extra crafter --locked
+          uv run --no-sync python experiments/crafter_sharing.py score checkpoints --steps "$STEPS" --out scores.json | tee -a "$GITHUB_STEP_SUMMARY"
+          uv run --no-sync python experiments/crafter_sharing.py explain checkpoints --steps "$STEPS" --out inside.json > /dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scores
+          path: |
+            scores.json
+            inside.json

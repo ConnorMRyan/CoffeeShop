@@ -28,10 +28,7 @@ Does learning how open to be beat a fixed setting, as the paper claims? See [lea
 
 ## Crafter
 
-| Run | Settings | Seed | Steps | Mean Reward | Notes |
-|-----|--------|------|-------|-------------|-------|
-| VanillaCrafter | `env=crafter run.openness=0` | 0 | 1M | TODO | Baseline |
-| CoffeeShop_Crafter | `env=crafter` | 0 | 1M | TODO | Social enabled |
+Does sharing help in a bigger world? No, it hurt: [crafter_sharing.md](crafter_sharing.md).
 
 ## Overcooked — cramped_room
 
