@@ -144,3 +144,55 @@ writes fail, training continues without the writer. The existing episode JSONL,
 Parquet metrics, checkpoints, and study audit remain authoritative. Frozen
 studies pin source and config hashes: finish an existing study on its pinned
 checkout before upgrading, and generate a new protocol for future studies.
+
+### Isaac follow-up: gate vs sure (dev only)
+
+The original five-arm Isaac pilot stays frozen. The matched follow-up reruns
+`gate` and `sure` under one fresh protocol; the only treatment difference is
+`mediator.gate_first_success=true` versus `false`. Both use skill-gated
+sharing, explicit `mediator.earned_trust=false`, the same flat policy,
+batched independent episodes, rewards, and the same ranged
+layout family as the pilot. Do not edit or append to the original report.
+
+Use a separate clean checkout/worktree and the same Isaac simulator and
+dependencies as the original pilot (consult its protocol fingerprint).
+Keep the old source, protocol, evaluations, audits and checkpoints intact.
+For the six-run default follow-up (three matched training seeds, four agents,
+100,000 world steps per run, 2.4M actual environment transitions total):
+
+```bash
+# From the new CoffeeShop checkout; PY must be the existing validated interpreter.
+(
+set -euo pipefail
+export CUDA_VISIBLE_DEVICES="" JAX_PLATFORMS=cpu
+PY=python
+R=results/isaac-gate-sure-v1
+P="$R/protocol.json"
+mkdir -p "$R"
+"$PY" experiments/isaac_sharing.py plan --arms gate,sure --out "$P"
+for seed in 0 1 2; do
+  for arm in gate sure; do
+    "$PY" experiments/isaac_sharing.py train --protocol "$P" --arm "$arm" --seed "$seed"
+    "$PY" experiments/isaac_sharing.py evaluate --protocol "$P" --arm "$arm" --seed "$seed" \
+      --run-dir "checkpoints/isaac-gate-sure-ranged-$arm-s$seed" --out "$R/$arm-s$seed.json"
+  done
+done
+"$PY" experiments/isaac_sharing.py report --protocol "$P" "$R"/*-s?.json --out "$R/report.json"
+)
+```
+
+The follow-up's distinct run IDs prevent reuse of pilot checkpoints even in
+the same working directory. The protocol is explicitly dev-only; it cannot
+unlock test. Primary endpoint: paired seed stochastic clear-rate difference
+`sure_minus_gate`. Greedy clearance, damage, clean clears, eligible skill
+rates, per-agent clears, and actual effective/zero-LR imitation updates are
+secondary diagnostics. Training audits additionally reconcile effective BC calls
+by skill, learner/teacher pair, and their joint counts; eligible skill rates
+are based on explicit completed-episode opportunities, not inferred successes. Three paired training seeds are exploratory (minimum
+two-sided exact sign-flip p-value 0.25); agents and encounters are nested,
+not independent training replicates. Do not combine this report with
+historical pilot arms for a same-protocol causal claim.
+
+Run the above in a subshell or dedicated terminal. After a failed run, inspect
+the existing directory and audit; do not recreate the frozen protocol or
+silently resume/overwrite an incomplete trial.

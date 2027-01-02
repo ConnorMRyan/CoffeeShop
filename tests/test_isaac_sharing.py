@@ -26,7 +26,7 @@ def test_protocol_and_train_commands_enforce_matched_budget_and_all_five_arms(tm
     assert proto["evaluation"]["primary"] == "stochastic"
     assert proto["evaluation"]["secondary"] == "greedy"
     digest = study.sha256(out_file)
-    cmds = {arm: study.protocol_command(proto, digest, arm, 2) for arm in proto["arms"]}
+    cmds = {arm: study.protocol_command(proto, digest, arm, 2) for arm in study.ARMS}
     assert "run.openness=0" in cmds["none"]
     assert "run.copy_from=self" in cmds["self"]
     assert "mediator.earned_trust=true" in cmds["trust"]
@@ -160,51 +160,127 @@ def test_test_split_requires_unlock_and_complete_dev(tmp_path):
                     "--out", str(tmp_path / "out.json")])
 
 
-def test_predeclared_gate_vs_sure_protocol_and_teacher_skill_telemetry(tmp_path):
-    out_file = tmp_path / "gate_vs_sure_protocol.json"
-    assert study.main(["plan", "--arms", "gate,sure", "--out", str(out_file)]) == 0
-    proto, digest = study.load_protocol(out_file)
-    assert list(proto["arms"]) == ["gate", "sure"]
-    assert proto["study_design"] == "full"
+def test_matched_gate_sure_protocol_isolated_and_dev_only(tmp_path, monkeypatch):
+    p = tmp_path / "followup.json"
+    assert study.main(["plan", "--arms", "gate,sure", "--out", str(p)]) == 0
+    proto, digest = study.load_protocol(p)
+    assert proto["study_design"] == "gate_sure_dev"
+    assert proto["budget"]["total_population_transitions"] == 400_000
     assert proto["budget"]["total_study_transitions"] == 2_400_000
+    assert proto["budget"]["max_possible_imitation_updates_per_agent"] == 400
+    assert proto["seeds"] == [0, 1, 2]
+    assert proto["environment"]["test_split_locked"]
+    assert list(proto["arms"]) == ["gate", "sure"]
 
-    cfg_gate = study.expected_config(proto, digest, "gate", 0)
-    cfg_sure = study.expected_config(proto, digest, "sure", 0)
-    assert cfg_gate["mediator"]["skill_gate"] is True
-    assert cfg_gate["mediator"]["gate_first_success"] is True
-    assert cfg_sure["mediator"]["skill_gate"] is True
-    assert cfg_sure["mediator"]["gate_first_success"] is False
+    gate, sure = [study.expected_config(proto, digest, arm, 0) for arm in ("gate", "sure")]
+    assert gate["mediator"]["gate_first_success"] is True
+    assert sure["mediator"]["gate_first_success"] is False
+    for cfg in (gate, sure):
+        assert cfg["mediator"]["skill_gate"] is True
+        assert cfg["mediator"]["earned_trust"] is False
+        assert cfg["env"]["batched"] is True and cfg["env"]["shared_reward"] is False
+        assert cfg["run"]["tensorboard"] is True
+        del cfg["mediator"]["gate_first_success"]
+        del cfg["run"]["study_arm"]
+        del cfg["run_id"]
+    assert gate == sure  # all actual treatment settings except first-success match
 
-    run_dir, artifact_path, data = fake_audit(tmp_path, proto, digest, arm="sure", seed=0)
-    data["imitation_updates_by_skill"] = {"room_clear": 8}
-    data["teacher_updates_by_pair"] = {"agent_1<-agent_0": 8}
-    data["gate_lessons_by_skill"] = {"room_clear": 2}
-    data["training_skill_eligibility"] = {
-        "episodes_observed": 20,
-        "eligible_episodes": {"multi_kill": 10, "room_clear": 20},
-        "unlocked_episodes": {"multi_kill": 4, "room_clear": 9},
-        "conditional_rates": {"multi_kill": 0.4, "room_clear": 0.45},
-    }
-    artifact_path.write_text(json.dumps(data))
-    audited = study.audit_for(run_dir, proto, digest, "sure", 0)
-    assert audited["imitation_updates_by_skill"] == {"room_clear": 8}
-    assert audited["teacher_updates_by_pair"] == {"agent_1<-agent_0": 8}
+    old = study.build_protocol()
+    assert old["study_design"] == "full" and list(old["arms"]) == list(study.ARMS)
+    assert study.protocol_run_id(proto, "gate", 0) == "isaac-gate-sure-ranged-gate-s0"
+    assert study.protocol_run_id(old, "gate", 0) == "isaac-ranged-gate-s0"
+    monkeypatch.setattr(study, "load_protocol", lambda _: (proto, digest))
+    monkeypatch.setattr(study, "ROOT", tmp_path)
+    original_dir = tmp_path / "checkpoints" / "isaac-ranged-gate-s0"
+    original_dir.mkdir(parents=True)
+    (original_dir / "original.pt").write_bytes(b"untouched")
+    assert study.main(["train", "--protocol", str(p), "--arm", "gate", "--seed", "0", "--dry-run"]) == 0
+    assert (original_dir / "original.pt").read_bytes() == b"untouched"
+    new_dir = tmp_path / "checkpoints" / study.protocol_run_id(proto, "gate", 0)
+    new_dir.mkdir()
+    with pytest.raises(FileExistsError, match="refusing"):
+        study.main(["train", "--protocol", str(p), "--arm", "gate", "--seed", "0", "--dry-run"])
+    with pytest.raises(ValueError, match="cannot unlock test"):
+        study.main(["evaluate", "--protocol", str(p), "--arm", "sure", "--seed", "0",
+                    "--run-dir", str(new_dir), "--split", "test", "--unlock-test",
+                    "--out", str(tmp_path / "forbidden.json")])
+    assert not (tmp_path / "forbidden.json").exists()
 
+
+def test_sure_requires_separate_pair_and_frozen_flag(tmp_path):
+    for arms in (["sure"], ["none", "sure"], ["none", "gate", "sure"]):
+        with pytest.raises(ValueError, match="separate matched"):
+            study.build_protocol(arms=arms)
+    p, proto, digest = freeze(tmp_path, arms=["gate", "sure"])
+    assert study.load_protocol(p)[1] == digest
+    proto["arms"]["sure"] = proto["arms"]["gate"]
+    p.write_text(json.dumps(proto))
+    with pytest.raises(ValueError, match="does not match frozen"):
+        study.load_protocol(p)
+
+
+def test_followup_report_paired_seed_diagnostics():
     records = []
-    for arm, base in (("gate", 0.45), ("sure", 0.51)):
-        for s in (0, 1, 2):
-            records.append({
-                "arm": arm,
-                "seed": s,
-                "budget": {
-                    "actual_env_transitions": 400_000,
-                    "total_imitation_updates": 240 if arm == "gate" else 120,
-                    "imitation_updates_by_skill": {"room_clear": 120},
-                },
-                "evaluation": {
-                    "stochastic": {"mean_clear_rate": base + 0.01 * s},
-                    "greedy": {"mean_clear_rate": 0.22 + 0.01 * s},
-                },
-            })
-    agg = study.aggregate_study(records)
-    assert agg["comparisons"]["stochastic"]["sure_minus_gate"]["difference"] == pytest.approx(0.06)
+    for arm, counts in (("gate", (1, 2, 1)), ("sure", (2, 3, 2))):
+        for seed, clears in enumerate(counts):
+            mode = {"mean_clear_rate": clears / 4, "mean_damage_taken": 0.5,
+                    "milestone_hits": {"clean_clear": 1},
+                    "per_agent": {"agent_0": {"clears": clears, "mean_damage_taken": 0.5}}}
+            records.append({"arm": arm, "seed": seed, "budget": {"actual_env_transitions": 400_000,
+                            "total_imitation_updates": 2, "imitation_updates_by_agent": {"agent_0": 2},
+                            "zero_lr_imitation_updates_by_agent": {"agent_0": 0}},
+                            "evaluation": {"stochastic": mode, "greedy": mode}})
+    summary = study.aggregate_study(records)
+    assert summary["comparisons"]["stochastic"]["sure_minus_gate"]["difference"] == pytest.approx(.25)
+    assert summary["comparisons"]["stochastic"]["sure_minus_gate"]["p"] == .25
+    row = summary["arms"]["sure"]["diagnostics_by_seed"][1]
+    assert row["stochastic"]["per_agent_clears"] == {"agent_0": 3}
+    assert row["stochastic"]["clean_clears"] == 1
+    assert row["imitation_updates_by_agent"] == {"agent_0": 2}
+
+
+def test_followup_audit_requires_reconciled_telemetry(tmp_path):
+    _, proto, digest = freeze(tmp_path, arms=["gate", "sure"])
+    run_dir, artifact_path, data = fake_audit(tmp_path, proto, digest, arm="sure")
+    with pytest.raises(ValueError, match="Incomplete training telemetry"):
+        study.audit_for(run_dir, proto, digest, "sure", 0)
+
+    ids = list(data["imitation_updates_by_agent"])
+    telemetry = study.StudyTelemetry(ids)
+    infos = {aid: {"initial_enemies": 2 if i % 2 else 1,
+                   "opportunities": list(study.MILESTONES if i % 2 else set(study.MILESTONES) - {"multi_kill"}),
+                   "unlocked": ["room_clear"] if i % 2 else [], "achievements": ["room_clear"] if i % 2 else []}
+             for i, aid in enumerate(ids)}
+    telemetry.observe(dict.fromkeys(ids, False), infos)
+    telemetry.observe(dict.fromkeys(ids, True), infos)
+    for i, aid in enumerate(ids):
+        teacher = ids[(i + 1) % len(ids)]
+        telemetry.observe_plan([(teacher, "room_clear", 1.0)])
+        for _ in range(2):
+            telemetry.observe_imitation(aid, teacher, "room_clear", gated=True)
+    data.update(telemetry.summary())
+    artifact_path.write_text(json.dumps(data))
+    audit = study.audit_for(run_dir, proto, digest, "sure", 0)
+    assert audit["imitation_updates_by_skill"] == {"room_clear": 8}
+    assert sum(audit["gate_teacher_skill_updates"].values()) == 8
+    assert audit["training_skill_eligibility"]["eligible_episodes"]["multi_kill"] == 2
+    assert audit["training_skill_eligibility"]["conditional_rates"]["room_clear"] == .5
+    data["teacher_updates_by_pair"]["agent_0<-agent_1"] += 1
+    artifact_path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="imitation totals mismatch"):
+        study.audit_for(run_dir, proto, digest, "sure", 0)
+
+
+def test_training_telemetry_does_not_infer_opportunity_from_unlock():
+    t = study.StudyTelemetry(["a"])
+    info = {"initial_enemies": 1, "opportunities": list(set(study.MILESTONES) - {"multi_kill"}),
+            "unlocked": ["multi_kill"], "achievements": ["multi_kill"]}
+    with pytest.raises(ValueError, match="without opportunity"):
+        t.observe({"a": True}, {"a": info})
+    t = study.StudyTelemetry(["a"])
+    info["unlocked"], info["achievements"] = [], []
+    t.observe({"a": False}, {"a": info})
+    info["initial_enemies"] = 2
+    info["opportunities"] = list(study.MILESTONES)
+    with pytest.raises(ValueError, match="changed within episode"):
+        t.observe({"a": True}, {"a": info})

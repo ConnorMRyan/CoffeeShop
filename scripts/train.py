@@ -304,15 +304,10 @@ def main(cfg: DictConfig) -> None:
 
     bc_updates = {aid: 0 for aid in actors}
     bc_zero_lr_updates = {aid: 0 for aid in actors}
-    bc_updates_by_skill: Dict[str, int] = {}
-    bc_teacher_pairs: Dict[str, int] = {}
-    gate_lessons_by_skill: Dict[str, int] = {}
-    gate_teacher_skill_updates: Dict[str, int] = {}
-    ep_running_unlocked: Dict[str, set] = {aid: set() for aid in actors}
-    ep_running_opps: Dict[str, set] = {aid: set() for aid in actors}
-    train_skill_eligible: Dict[str, int] = {}
-    train_skill_unlocked: Dict[str, int] = {}
-    train_episodes_observed = 0
+    study_telemetry = None
+    if study_audit and cfg.env.get("mode") in ("ranged", "aim"):
+        from experiments.isaac_sharing import StudyTelemetry
+        study_telemetry = StudyTelemetry(actors)
     meetings = 0
     with TBWriter(Path(output_dir) / "tensorboard", enabled=cfg.run.get("tensorboard", True), rank=rank) as tb:
         for t in range(resume_step, cfg.run.steps):
@@ -340,22 +335,8 @@ def main(cfg: DictConfig) -> None:
 
             # 3. Store local transitions for PPO AND for social sharing
             done = {aid: terminated[aid] or truncated[aid] for aid in mediator.agent_ids}
-            if study_audit:
-                for aid in mediator.agent_ids:
-                    a_info = (infos or {}).get(aid, {})
-                    if "opportunities" in a_info:
-                        ep_running_opps[aid].update(a_info["opportunities"])
-                    ep_running_unlocked[aid].update(a_info.get("unlocked", ()))
-                    if done[aid]:
-                        ep_running_unlocked[aid].update(a_info.get("achievements", ()))
-                        final_opps = ep_running_opps[aid] | ep_running_unlocked[aid]
-                        train_episodes_observed += 1
-                        for sk in final_opps:
-                            train_skill_eligible[sk] = train_skill_eligible.get(sk, 0) + 1
-                        for sk in ep_running_unlocked[aid]:
-                            train_skill_unlocked[sk] = train_skill_unlocked.get(sk, 0) + 1
-                        ep_running_opps[aid] = set()
-                        ep_running_unlocked[aid] = set()
+            if study_telemetry is not None:
+                study_telemetry.observe(done, infos)
             if episodes:
                 episodes.add(t + 1, mediator.raw_rewards, done, infos)
             local_buffer.add(obs, env_actions, rewards, terminated, truncated, next_obs, infos)
@@ -418,9 +399,8 @@ def main(cfg: DictConfig) -> None:
                 for aid, plan in plans.items():
                     metrics.update({f"{aid}_lessons": len(plan),
                                     f"{aid}_strength": sum(x[2] for x in plan) / len(plan) if plan else 0.0})
-                    if study_audit:
-                        for _tchr, sk, _str in plan:
-                            gate_lessons_by_skill[sk] = gate_lessons_by_skill.get(sk, 0) + 1
+                    if study_telemetry is not None:
+                        study_telemetry.observe_plan(plan)
 
                 if tb.active:
                     for aid, plan in plans.items():
@@ -457,13 +437,8 @@ def main(cfg: DictConfig) -> None:
                             # Zero-LR optimizer calls are counted separately.
                             if any(float(g["lr"]) != 0.0 for g in opt.param_groups):
                                 bc_updates[aid] += 1
-                                sk_key = str(skill)
-                                t_key = f"{aid}<-{teacher if teacher is not None else 'everyone'}"
-                                bc_updates_by_skill[sk_key] = bc_updates_by_skill.get(sk_key, 0) + 1
-                                bc_teacher_pairs[t_key] = bc_teacher_pairs.get(t_key, 0) + 1
-                                if gate:
-                                    ts_key = f"{t_key}@{sk_key}"
-                                    gate_teacher_skill_updates[ts_key] = gate_teacher_skill_updates.get(ts_key, 0) + 1
+                                if study_telemetry is not None:
+                                    study_telemetry.observe_imitation(aid, teacher, skill, gated=gate is not None)
                             else:
                                 bc_zero_lr_updates[aid] += 1
                         metrics.update({f"{aid}_bc_loss": loss, f"{aid}_omega": actor.get_omega()})
@@ -559,19 +534,7 @@ def main(cfg: DictConfig) -> None:
                 "wrapper_budget": budget, "meetings": meetings,
                 "imitation_updates_by_agent": bc_updates,
                 "zero_lr_imitation_updates_by_agent": bc_zero_lr_updates,
-                "imitation_updates_by_skill": dict(sorted(bc_updates_by_skill.items())),
-                "teacher_updates_by_pair": dict(sorted(bc_teacher_pairs.items())),
-                "gate_lessons_by_skill": dict(sorted(gate_lessons_by_skill.items())),
-                "gate_teacher_skill_updates": dict(sorted(gate_teacher_skill_updates.items())),
-                "training_skill_eligibility": {
-                    "episodes_observed": train_episodes_observed,
-                    "eligible_episodes": dict(sorted(train_skill_eligible.items())),
-                    "unlocked_episodes": dict(sorted(train_skill_unlocked.items())),
-                    "conditional_rates": {
-                        sk: (train_skill_unlocked.get(sk, 0) / elig if elig > 0 else None)
-                        for sk, elig in sorted(train_skill_eligible.items())
-                    },
-                },
+                **(study_telemetry.summary() if study_telemetry is not None else {}),
                 "checkpoint": final.name, "checkpoint_sha256": h.hexdigest(),
             }
             # Only written after loop, final checkpoint and metrics flush succeeded.

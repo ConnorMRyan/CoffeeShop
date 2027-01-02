@@ -7,8 +7,11 @@ step budgets (without modifying rewards or simulator mechanics):
 - ``self``:  self-copy control (``run.copy_from=self``, ``run.openness=0.2``)
 - ``fixed``: fixed-openness sharing from everyone (``run.copy_from=everyone``, ``mediator.earned_trust=false``)
 - ``trust``: earned trust teacher selection (``mediator.earned_trust=true``)
-- ``gate``:  skill-gated sharing (``mediator.skill_gate=true``)
-- ``sure``:  skill-gated sharing without first-success shortcut (``mediator.skill_gate=true``, ``mediator.gate_first_success=false``)
+- ``gate``:  skill-gated sharing with the first-success rule enabled
+
+The separate dev-only ``--arms gate,sure`` follow-up tests the same gate with
+``mediator.gate_first_success=false``. It reruns gate in the same frozen
+protocol rather than comparing a new run to the original five-arm pilot.
 
 Primary evaluation is stochastic (matching CoffeeShop's training/evaluation
 default) on the held-out ``dev`` split; greedy (deterministic) evaluation is
@@ -70,27 +73,18 @@ ARMS: Dict[str, List[str]] = {
         "run.copy_from=everyone",
         f"run.openness={DEFAULT_OPENNESS}",
         "mediator.skill_gate=true",
-    ],
-    "sure": [
-        "run.copy_from=everyone",
-        f"run.openness={DEFAULT_OPENNESS}",
-        "mediator.skill_gate=true",
-        "mediator.gate_first_success=false",
+        "mediator.earned_trust=false",
+        "mediator.gate_first_success=true",
     ],
 }
-DEFAULT_ARMS: Tuple[str, ...] = ("none", "self", "fixed", "trust", "gate")
-FULL_ARM_SETS: Tuple[Tuple[str, ...], ...] = (
-    DEFAULT_ARMS,
-    tuple(ARMS.keys()),
-    ("gate", "sure"),
-)
+
+GATE_SURE_ARMS = ("gate", "sure")
+# Keep the original five-arm default and its test-unlock eligibility intact.
+ALL_ARMS = {**ARMS, "sure": [o if o != "mediator.gate_first_success=true"
+                            else "mediator.gate_first_success=false" for o in ARMS["gate"]]}
 
 COMPARISONS: Tuple[Tuple[str, str], ...] = (
     ("sure", "gate"),
-    ("sure", "none"),
-    ("sure", "self"),
-    ("sure", "fixed"),
-    ("sure", "trust"),
     ("gate", "none"),
     ("gate", "self"),
     ("gate", "fixed"),
@@ -111,6 +105,129 @@ MILESTONES: Tuple[str, ...] = (
 )
 
 
+TELEMETRY_KEYS = (
+    "imitation_updates_by_skill", "teacher_updates_by_pair", "gate_lessons_by_skill",
+    "gate_teacher_skill_updates", "training_skill_eligibility",
+)
+
+
+class StudyTelemetry:
+    """Observational counters for single-room audited studies; no learner or RNG calls."""
+
+    def __init__(self, agent_ids):
+        self.agent_ids = tuple(agent_ids)
+        self.current = dict.fromkeys(self.agent_ids)
+        self.unlocked = {aid: set() for aid in self.agent_ids}
+        self.eligible = dict.fromkeys(MILESTONES, 0)
+        self.hits = dict.fromkeys(MILESTONES, 0)
+        self.episodes = 0
+        self.by_skill = {}
+        self.by_pair = {}
+        self.lessons = {}
+        self.joint = {}
+
+    @staticmethod
+    def _increment(counter, key):
+        counter[key] = counter.get(key, 0) + 1
+
+    def observe(self, done, infos):
+        for aid in self.agent_ids:
+            info = infos[aid]
+            opportunity = episode_opportunity(info)
+            if self.current[aid] is not None and self.current[aid] != opportunity:
+                raise ValueError("Training opportunity changed within episode")
+            self.current[aid] = opportunity
+            self.unlocked[aid].update(info.get("unlocked", ()))
+            if done[aid]:
+                self.unlocked[aid].update(info.get("achievements", ()))
+                eligible = opportunity[1]
+                if not self.unlocked[aid] <= eligible:
+                    raise ValueError("Training milestone unlocked without opportunity")
+                self.episodes += 1
+                for skill in MILESTONES:
+                    self.eligible[skill] += int(skill in eligible)
+                    self.hits[skill] += int(skill in self.unlocked[aid])
+                self.current[aid] = None
+                self.unlocked[aid].clear()
+
+    def observe_plan(self, plan):
+        for _, skill, _ in plan:
+            self._increment(self.lessons, skill)
+
+    def observe_imitation(self, learner, teacher, skill, gated):
+        pair = f"{learner}<-{teacher if teacher is not None else 'everyone'}"
+        self._increment(self.by_skill, skill)
+        self._increment(self.by_pair, pair)
+        if gated:
+            self._increment(self.joint, f"{pair}@{skill}")
+
+    def summary(self):
+        return {
+            "imitation_updates_by_skill": dict(sorted(self.by_skill.items())),
+            "teacher_updates_by_pair": dict(sorted(self.by_pair.items())),
+            "gate_lessons_by_skill": dict(sorted(self.lessons.items())),
+            "gate_teacher_skill_updates": dict(sorted(self.joint.items())),
+            "training_skill_eligibility": {
+                "episodes_observed": self.episodes,
+                "eligible_episodes": dict(self.eligible),
+                "unlocked_episodes": dict(self.hits),
+                "conditional_rates": {k: self.hits[k] / n if n else None for k, n in self.eligible.items()},
+            },
+        }
+
+
+def validate_training_telemetry(artifact, updates, budget, *, gated, required=False):
+    """Reject malformed counters rather than accepting merely present telemetry."""
+    present = set(TELEMETRY_KEYS) & artifact.keys()
+    if not present and not required:
+        return {}
+    if present != set(TELEMETRY_KEYS):
+        raise ValueError("Incomplete training telemetry")
+    skills = set(MILESTONES) | {"return"}
+    ids = set(updates)
+    pairs = {f"{learner}<-{teacher}" for learner in ids for teacher in ids | {"everyone"}}
+
+    def counts(key, allowed):
+        values = artifact[key]
+        if not isinstance(values, dict) or not set(values) <= allowed or any(
+                type(v) is not int or v < 0 for v in values.values()):
+            raise ValueError(f"Invalid training telemetry: {key}")
+        return values
+
+    by_skill = counts("imitation_updates_by_skill", skills)
+    by_pair = counts("teacher_updates_by_pair", pairs)
+    lessons = counts("gate_lessons_by_skill", skills)
+    joint = counts("gate_teacher_skill_updates", {f"{p}@{s}" for p in pairs for s in skills})
+    total = sum(updates.values())
+    if sum(by_skill.values()) != total or sum(by_pair.values()) != total:
+        raise ValueError("Training telemetry imitation totals mismatch")
+    for aid in ids:
+        if sum(v for k, v in by_pair.items() if k.split("<-")[0] == aid) != updates[aid]:
+            raise ValueError("Training telemetry learner totals mismatch")
+    if gated:
+        if (any(p.split("<-")[1] in ("everyone", p.split("<-")[0]) for p in by_pair) or
+                sum(joint.values()) != total or
+                any(sum(v for k, v in joint.items() if k.rsplit("@", 1)[0] == p) != by_pair.get(p, 0)
+                    for p in pairs) or
+                any(sum(v for k, v in joint.items() if k.rsplit("@", 1)[1] == s) != by_skill.get(s, 0)
+                    for s in skills) or
+                any(v and not lessons.get(s, 0) for s, v in by_skill.items())):
+            raise ValueError("Training telemetry gate teacher/skill totals mismatch")
+    elif lessons or joint:
+        raise ValueError("Training telemetry gate counters found in ungated arm")
+    op = artifact["training_skill_eligibility"]
+    n = op["episodes_observed"]
+    if type(n) is not int or n != sum(budget["episodes_completed"].values()):
+        raise ValueError("Training telemetry episode count mismatch")
+    el, hits, rates = (op[k] for k in ("eligible_episodes", "unlocked_episodes", "conditional_rates"))
+    if any(set(x) != set(MILESTONES) for x in (el, hits, rates)):
+        raise ValueError("Training telemetry missing skills")
+    if any(type(el[k]) is not int or type(hits[k]) is not int or not 0 <= hits[k] <= el[k] <= n
+           or rates[k] != (hits[k] / el[k] if el[k] else None) for k in MILESTONES):
+        raise ValueError("Training telemetry opportunity counts mismatch")
+    return {key: artifact[key] for key in TELEMETRY_KEYS}
+
+
 def parse_seeds(raw: str) -> List[int]:
     seeds = [int(part.strip()) for part in raw.split(",") if part.strip()]
     if not seeds:
@@ -124,10 +241,12 @@ def parse_arms(raw: str) -> List[str]:
     arms = [part.strip() for part in raw.split(",") if part.strip()]
     if not arms:
         raise ValueError("At least one arm is required")
-    unknown = [a for a in arms if a not in ARMS]
+    unknown = [a for a in arms if a not in ALL_ARMS]
     if unknown:
-        raise ValueError(f"Unknown arm(s): {unknown}; expected subset of {list(ARMS)}")
-    return list(dict.fromkeys(arms))
+        raise ValueError(f"Unknown arm(s): {unknown}; expected subset of {list(ALL_ARMS)}")
+    if len(arms) != len(set(arms)):
+        raise ValueError("Duplicate arms")
+    return arms
 
 
 def run_id_for(mode: str, arm: str, seed: int, prefix: str = "isaac") -> str:
@@ -137,7 +256,7 @@ def run_id_for(mode: str, arm: str, seed: int, prefix: str = "isaac") -> str:
 def build_protocol(
     *,
     mode: str = "ranged",
-    arms: Sequence[str] = DEFAULT_ARMS,
+    arms: Sequence[str] = tuple(ARMS.keys()),
     seeds: Sequence[int] = (0, 1, 2),
     steps_per_agent: int = 100_000,
     n_agents: int = 4,
@@ -155,18 +274,25 @@ def build_protocol(
         raise ValueError("Study requires a single-room ranged/aim bank and nonempty arms/seeds")
     if len(set(selected_arms)) != len(selected_arms) or len(set(seeds)) != len(seeds):
         raise ValueError("Duplicate arms/seeds")
+    if any(a not in ALL_ARMS for a in selected_arms):
+        raise ValueError("Unknown study arm")
+    followup = set(selected_arms) == set(GATE_SURE_ARMS)
+    if "sure" in selected_arms and not followup:
+        raise ValueError("sure requires the separate matched gate,sure protocol")
     if min(steps_per_agent, n_agents, horizon, hidden_size, meeting_interval,
            max_steps, eval_episodes) < 1 or imitation_steps < 0:
         raise ValueError("Invalid study budget")
-    full = (mode == "ranged" and tuple(selected_arms) in FULL_ARM_SETS and tuple(seeds) == (0, 1, 2)
+    matched_defaults = (mode == "ranged" and tuple(seeds) == (0, 1, 2)
             and steps_per_agent == 100_000 and n_agents == 4 and horizon == 1024
             and hidden_size == 128 and meeting_interval == 2000
             and imitation_steps == DEFAULT_IMITATION_STEPS and max_steps == 512
             and not allow_bombs and eval_episodes == 64)
+    full = matched_defaults and tuple(selected_arms) == tuple(ARMS)
+    design = "full" if full else "gate_sure_dev" if matched_defaults and followup else "development_only"
     return {
         "schema": SCHEMA,
         "status": "frozen",
-        "study_design": "full" if full else "development_only",
+        "study_design": design,
         "config_hashes": config_hashes(),
         "runtime_fingerprint": runtime_fingerprint(),
         "environment": {
@@ -199,7 +325,7 @@ def build_protocol(
             "agent_hidden": int(hidden_size),
             "mediator_critic_hidden": int(hidden_size),
         },
-        "arms": {arm: list(ARMS[arm]) for arm in selected_arms},
+        "arms": {arm: list(ALL_ARMS[arm]) for arm in selected_arms},
         "seeds": [int(s) for s in seeds],
         "evaluation": {
             "primary": "stochastic",
@@ -229,8 +355,8 @@ def build_train_command(
     hydra_dir: Path | None = None,
     python_exe: str | None = None,
 ) -> List[str]:
-    if arm not in ARMS:
-        raise ValueError(f"Unknown arm {arm!r}; expected one of {list(ARMS)}")
+    if arm not in ALL_ARMS:
+        raise ValueError(f"Unknown arm {arm!r}; expected one of {list(ALL_ARMS)}")
     rid = run_id or run_id_for(mode, arm, seed)
     cmd = [
         python_exe or sys.executable,
@@ -256,7 +382,7 @@ def build_train_command(
         f"run.checkpoint_interval={int(checkpoint_interval)}",
         f"run.seed={int(seed)}",
         f"run_id={rid}",
-        *ARMS[arm],
+        *ALL_ARMS[arm],
     ]
     if hydra_dir is not None:
         cmd.append(f"hydra.run.dir={hydra_dir}")
@@ -342,6 +468,13 @@ def require_arm_seed(proto: dict, arm: str, seed: int) -> None:
         raise ValueError("Arm/seed not in frozen protocol")
 
 
+def protocol_run_id(proto: dict, arm: str, seed: int) -> str:
+    """Follow-up outputs cannot collide with an original pilot run ID."""
+    require_arm_seed(proto, arm, seed)
+    prefix = "isaac-gate-sure" if "sure" in proto["arms"] else "isaac"
+    return run_id_for(proto["environment"]["mode"], arm, seed, prefix=prefix)
+
+
 def protocol_command(proto: dict, digest: str, arm: str, seed: int) -> list[str]:
     require_arm_seed(proto, arm, seed)
     e, b, m = (proto[k] for k in ("environment", "budget", "model"))
@@ -350,7 +483,7 @@ def protocol_command(proto: dict, digest: str, arm: str, seed: int) -> list[str]
                               hidden_size=m["agent_hidden"], meeting_interval=b["meeting_interval"],
                               imitation_steps=b["imitation_steps_per_meeting"],
                               checkpoint_interval=b["checkpoint_interval"], max_steps=e["max_steps"],
-                              allow_bombs=e["allow_bombs"])
+                              allow_bombs=e["allow_bombs"], run_id=protocol_run_id(proto, arm, seed))
     return [*cmd, "++run.study_audit=true", f"++run.study_protocol_sha={digest}",
             f"++run.study_arm={arm}"]
 
@@ -417,7 +550,13 @@ def audit_training_budget(
         cap = b["max_possible_imitation_updates_per_agent"] if arm != "none" else 0
         if any(updates[k] + zero[k] > cap for k in ids):
             raise ValueError("Imitation budget exceeded")
-    result = {
+    telemetry = validate_training_telemetry(
+        a, updates, budget,
+        gated=bool(a.get("config", {}).get("mediator", {}).get("skill_gate", False)),
+        required=proto is not None and "sure" in proto["arms"],
+    )
+    return {
+        **telemetry,
         "final_world_step": expected_steps_per_agent, "n_agents": n_agents,
         "actual_env_transitions": budget["total_env_steps"],
         "expected_env_transitions": sum(expected.values()),
@@ -430,16 +569,6 @@ def audit_training_budget(
         "checkpoint_sha256": a["checkpoint_sha256"],
         "training_audit_sha256": sha256(artifact_path),
     }
-    for opt_key in (
-        "imitation_updates_by_skill",
-        "teacher_updates_by_pair",
-        "gate_lessons_by_skill",
-        "gate_teacher_skill_updates",
-        "training_skill_eligibility",
-    ):
-        if opt_key in a:
-            result[opt_key] = a[opt_key]
-    return result
 
 
 def episode_opportunity(info):
@@ -668,10 +797,6 @@ def aggregate_study(records: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
             ),
             "actual_env_transitions": [seed_map[s]["budget"]["actual_env_transitions"] for s in seeds],
             "total_imitation_updates": [seed_map[s]["budget"]["total_imitation_updates"] for s in seeds],
-            "imitation_updates_by_skill": [seed_map[s]["budget"].get("imitation_updates_by_skill") for s in seeds],
-            "teacher_updates_by_pair": [seed_map[s]["budget"].get("teacher_updates_by_pair") for s in seeds],
-            "gate_lessons_by_skill": [seed_map[s]["budget"].get("gate_lessons_by_skill") for s in seeds],
-            "training_skill_eligibility": [seed_map[s]["budget"].get("training_skill_eligibility") for s in seeds],
             "milestone_rates_by_seed": {
                 mode: [seed_map[s]["evaluation"][mode].get("milestone_rates") for s in seeds]
                 for mode in ("stochastic", "greedy")
@@ -682,6 +807,30 @@ def aggregate_study(records: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
             },
         }
 
+    for arm, seed_map in by_arm.items():
+        for key in TELEMETRY_KEYS:
+            if all(key in rec["budget"] for rec in seed_map.values()):
+                summary["arms"][arm][key] = [rec["budget"][key] for _, rec in sorted(seed_map.items())]
+    if "sure" in by_arm:
+        # Preserve per-seed/agent diagnostics so later analysis need not infer
+        # behavior from the population clearance average. These are secondary,
+        # descriptive endpoints, with training seed as the unit of comparison.
+        for arm, seed_map in by_arm.items():
+            summary["arms"][arm]["diagnostics_by_seed"] = [
+                {
+                    "seed": seed,
+                    "imitation_updates_by_agent": rec["budget"]["imitation_updates_by_agent"],
+                    "zero_lr_imitation_updates_by_agent": rec["budget"]["zero_lr_imitation_updates_by_agent"],
+                    **{mode: {
+                        "mean_damage_taken": rec["evaluation"][mode]["mean_damage_taken"],
+                        "clean_clears": rec["evaluation"][mode]["milestone_hits"]["clean_clear"],
+                        "per_agent_clears": {aid: a["clears"] for aid, a in
+                                             rec["evaluation"][mode]["per_agent"].items()},
+                        "per_agent_mean_damage_taken": {aid: a["mean_damage_taken"] for aid, a in
+                                                        rec["evaluation"][mode]["per_agent"].items()},
+                    } for mode in ("stochastic", "greedy")},
+                } for seed, rec in sorted(seed_map.items())
+            ]
     for mode_key in ("stochastic", "greedy"):
         for arm_a, arm_b in COMPARISONS:
             if arm_a not in by_arm or arm_b not in by_arm:
@@ -712,6 +861,8 @@ def validate_record(rec, proto, digest):
     if rec["budget"] != audit_for(Path(rec["run_dir"]), proto, digest, arm, seed):
         raise ValueError("Evaluation budget no longer matches training audit")
     evaluation = rec["evaluation"]
+    if evaluation["split"] == "test" and proto["study_design"] != "full":
+        raise ValueError("Dev-only protocol cannot contain test results")
     if (evaluation["step"] != proto["budget"]["steps_per_agent"] or
             evaluation["split"] not in ("dev", "test") or
             evaluation["primary_mode"] != "stochastic" or evaluation["secondary_mode"] != "greedy"):
@@ -770,7 +921,7 @@ def validate_records(records, proto, digest):
 def validate_all_dev(parent, proto, digest):
     if proto["study_design"] != "full":
         raise ValueError("Development-only protocol cannot unlock test")
-    records = [read_json(parent / run_id_for(proto["environment"]["mode"], a, s) / "study_eval_dev.json")
+    records = [read_json(parent / protocol_run_id(proto, a, s) / "study_eval_dev.json")
                for a in proto["arms"] for s in proto["seeds"]]
     validate_records(records, proto, digest)
     if any(r["evaluation"]["split"] != "dev" for r in records):
@@ -783,7 +934,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     plan = sub.add_parser("plan", help="Print/write the frozen study protocol without launching training.")
     plan.add_argument("--mode", default="ranged")
-    plan.add_argument("--arms", default=",".join(DEFAULT_ARMS))
+    plan.add_argument("--arms", default=",".join(ARMS.keys()))
     plan.add_argument("--seeds", default="0,1,2")
     plan.add_argument("--steps", type=int, default=100_000)
     plan.add_argument("--n-agents", type=int, default=4)
@@ -797,7 +948,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     train = sub.add_parser("train", help="Launch one matched-seed (arm, seed) training run.")
     train.add_argument("--protocol", type=Path, required=True)
-    train.add_argument("--arm", choices=list(ARMS), required=True)
+    train.add_argument("--arm", choices=list(ALL_ARMS), required=True)
     train.add_argument("--seed", type=int, required=True)
     train.add_argument("--mode", default=None)
     train.add_argument("--steps", type=int, default=None)
@@ -811,7 +962,7 @@ def build_parser() -> argparse.ArgumentParser:
     ev = sub.add_parser("evaluate", help="Evaluate a trained run (primary=stochastic, secondary=greedy).")
     ev.add_argument("--protocol", type=Path, required=True)
     ev.add_argument("--run-dir", type=Path, required=True)
-    ev.add_argument("--arm", choices=list(ARMS), required=True)
+    ev.add_argument("--arm", choices=list(ALL_ARMS), required=True)
     ev.add_argument("--seed", type=int, required=True)
     ev.add_argument("--mode", default=None)
     ev.add_argument("--split", choices=("dev", "test"), default="dev")
@@ -866,7 +1017,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise ValueError(f"Override {key} conflicts with frozen protocol")
     if args.command == "train":
         cmd = protocol_command(proto, digest, args.arm, args.seed)
-        run_dir = ROOT / "checkpoints" / run_id_for(e["mode"], args.arm, args.seed)
+        run_dir = ROOT / "checkpoints" / protocol_run_id(proto, args.arm, args.seed)
         if run_dir.exists() or run_dir.is_symlink():
             raise FileExistsError(f"Study run directory exists; refusing automatic checkpoint reuse: {run_dir}")
         if args.dry_run:
