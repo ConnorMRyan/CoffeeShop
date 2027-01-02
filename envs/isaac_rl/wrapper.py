@@ -318,6 +318,7 @@ class IsaacRLWrapper(SocialEnvWrapper):
         self._ep_kills: Dict[str, float] = {aid: 0.0 for aid in self.agent_ids}
         self._ep_rooms_cleared: Dict[str, float] = {aid: 0.0 for aid in self.agent_ids}
         self._ep_unlocked: Dict[str, set[str]] = {aid: set() for aid in self.agent_ids}
+        self._ep_initial_enemies: Dict[str, Optional[int]] = {aid: None for aid in self.agent_ids}
         self._init_agent_keys(self._base_seed)
 
     def _init_agent_keys(self, seed: int) -> None:
@@ -354,6 +355,39 @@ class IsaacRLWrapper(SocialEnvWrapper):
         self._ep_kills[aid] = 0.0
         self._ep_rooms_cleared[aid] = 0.0
         self._ep_unlocked[aid] = set()
+        self._ep_initial_enemies[aid] = None
+
+    def _record_episode_opportunities(self, aid: str, state: Any) -> None:
+        """Snapshot live enemy count only for explicitly single-room combat.
+
+        Protocol backends may expose the same one-dimensional enemy_hp field
+        and rooms_per_episode=1. No inference from an arbitrary observation
+        width, layout name, or later kill count. Multiroom/floor and unknown
+        protocol states intentionally omit opportunity metadata.
+        """
+        if (self.mode not in ("combat", "curriculum_combat", "ranged", "aim")
+                or getattr(self._params, "rooms_per_episode", None) != 1):
+            return
+        hp = getattr(state, "enemy_hp", None)
+        if hp is None and isinstance(state, Mapping):
+            hp = state.get("enemy_hp")
+        if hp is None:
+            return
+        hp = np.asarray(hp)
+        if hp.ndim != 1 or not np.issubdtype(hp.dtype, np.number) or not np.all(np.isfinite(hp)):
+            return
+        self._ep_initial_enemies[aid] = int(np.count_nonzero(hp > 0))
+
+    def _episode_opportunity_info(self, aid: str) -> Dict[str, Any]:
+        count = self._ep_initial_enemies[aid]
+        if count is None:
+            return {}
+        # These are structural opportunities, not a promise of success or
+        # dynamically reachable goals. Clean clear means no damage incurred.
+        return {"initial_enemies": count, "opportunities": [
+            skill for skill in SKILL_MILESTONES
+            if count >= (2 if skill == "multi_kill" else 1)
+        ]}
 
     def _update_episode_milestones(
         self,
@@ -409,6 +443,8 @@ class IsaacRLWrapper(SocialEnvWrapper):
             state, obs = self._reset_fn(reset_key)
             info = {"split": self.split}
 
+        self._record_episode_opportunities(aid, state)
+        info.update(self._episode_opportunity_info(aid))
         obs_np = np.array(obs, dtype=np.float32, copy=True)
         if self._batch_state is not None:
             self._batch_state = self._batch_replace_fn(self._batch_state, self._agent_index[aid], state)
@@ -573,6 +609,7 @@ class IsaacRLWrapper(SocialEnvWrapper):
                 "agent_env_steps": self._agent_steps[aid],
                 "unlocked": newly_unlocked,
             }
+            info_entry.update(self._episode_opportunity_info(aid))
             if terminated or truncated:
                 info_entry["achievements"] = sorted(self._ep_unlocked[aid])
             info_out[aid] = info_entry

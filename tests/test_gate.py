@@ -103,3 +103,78 @@ def test_a_saved_gate_carries_on():
     other = SkillGate()
     other.load_state_dict(gate.state_dict())
     assert other.state_dict() == gate.state_dict() and other.lessons(A) == gate.lessons(A)
+
+
+def _episodes_with_info(gate, **agent_episodes):
+    """One-step episodes where each entry is a full info dict per episode."""
+    batch = ExperienceBatch()
+    n = len(next(iter(agent_episodes.values())))
+    for i in range(n):
+        batch.observations.append({a: 0 for a in agent_episodes})
+        batch.rewards.append({a: float(len(eps[i].get("unlocked", ()))) for a, eps in agent_episodes.items()})
+        batch.terminated.append({a: True for a in agent_episodes})
+        batch.truncated.append({a: False for a in agent_episodes})
+        batch.infos.append({a: eps[i] for a, eps in agent_episodes.items()})
+    gate.watch(batch)
+
+
+def test_opportunity_aware_multi_kill_ignores_single_enemy_episodes():
+    # Agent A sees 10 two-enemy rooms and gets multi_kill in 8 (80%), plus 30 one-enemy rooms.
+    # Agent B sees 40 two-enemy rooms and gets multi_kill in 32 (80%).
+    # Raw rates differ massively (20% vs 80%), but per-opportunity rates are identical (80% vs 80%).
+    a_eps = (
+        [{"unlocked": ["multi_kill"], "initial_enemies": 2}] * 8
+        + [{"unlocked": [], "initial_enemies": 2}] * 2
+        + [{"unlocked": [], "initial_enemies": 1}] * 30
+    )
+    b_eps = (
+        [{"unlocked": ["multi_kill"], "initial_enemies": 2}] * 32
+        + [{"unlocked": [], "initial_enemies": 2}] * 8
+    )
+    gate = SkillGate(GateConfig(least=10, sure=2.0))
+    _episodes_with_info(gate, a=a_eps, b=b_eps)
+    assert gate.lessons(A) == [] and gate.lessons(B) == []
+
+
+def test_opportunity_aware_multi_kill_requires_least_eligible_episodes_and_detects_real_gap():
+    # Agent A only had 5 two-enemy rooms (< least=10) despite 30 total episodes -> no comparison yet.
+    a_few = [{"unlocked": [], "opportunities": ("first_kill", "multi_kill")}] * 5 + [
+        {"unlocked": ["first_kill"], "opportunities": ("first_kill",)}
+    ] * 25
+    b_many = [{"unlocked": ["first_kill", "multi_kill"], "opportunities": ("first_kill", "multi_kill")}] * 30
+    gate = SkillGate(GateConfig(least=10, sure=2.0, first=True))
+    _episodes_with_info(gate, a=a_few, b=b_many)
+    assert all(skill != "multi_kill" for _, skill, _ in gate.lessons(A))
+
+    # Add 5 more eligible 2-enemy episodes where A still fails multi_kill -> now A has 10 eligible
+    # episodes (0% vs 100%) and copies B on multi_kill.
+    _episodes_with_info(
+        gate,
+        a=[{"unlocked": [], "opportunities": ("first_kill", "multi_kill")}] * 5,
+        b=[{"unlocked": ["first_kill", "multi_kill"], "opportunities": ("first_kill", "multi_kill")}] * 5,
+    )
+    assert (B, "multi_kill", 1.0) in gate.lessons(A)
+
+
+def test_ineligible_flag_and_legacy_state_dict_compatibility():
+    gate = SkillGate(GateConfig(least=5, sure=2.0))
+    # Explicit ineligible=("multi_kill",) excludes those episodes from multi_kill only.
+    _episodes_with_info(
+        gate,
+        a=[{"unlocked": [], "ineligible": ("multi_kill",)}] * 10
+        + [{"unlocked": [], "ineligible": ()}] * 5,
+        b=[{"unlocked": ["multi_kill"], "ineligible": ()}] * 15,
+    )
+    assert (B, "multi_kill", 1.0) in gate.lessons(A)
+
+    # Legacy 2-tuple checkpoint format still loads cleanly.
+    legacy_state = {
+        "episodes": {A: [(0.0, frozenset())] * 15, B: [(1.0, frozenset({"x"}))] * 15},
+        "running": {A: (0.0, frozenset()), B: (0.0, frozenset())},
+        "skills": ["x"],
+        "strength": {},
+        "lessons": {},
+    }
+    restored = SkillGate(GateConfig(least=10))
+    restored.load_state_dict(legacy_state)
+    assert restored.lessons(A) == [(B, "x", 1.0)]
