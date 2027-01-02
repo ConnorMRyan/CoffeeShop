@@ -304,6 +304,10 @@ def main(cfg: DictConfig) -> None:
 
     bc_updates = {aid: 0 for aid in actors}
     bc_zero_lr_updates = {aid: 0 for aid in actors}
+    study_telemetry = None
+    if study_audit and cfg.env.get("mode") in ("ranged", "aim"):
+        from experiments.isaac_sharing import StudyTelemetry
+        study_telemetry = StudyTelemetry(actors)
     meetings = 0
     with TBWriter(Path(output_dir) / "tensorboard", enabled=cfg.run.get("tensorboard", True), rank=rank) as tb:
         for t in range(resume_step, cfg.run.steps):
@@ -331,6 +335,8 @@ def main(cfg: DictConfig) -> None:
 
             # 3. Store local transitions for PPO AND for social sharing
             done = {aid: terminated[aid] or truncated[aid] for aid in mediator.agent_ids}
+            if study_telemetry is not None:
+                study_telemetry.observe(done, infos)
             if episodes:
                 episodes.add(t + 1, mediator.raw_rewards, done, infos)
             local_buffer.add(obs, env_actions, rewards, terminated, truncated, next_obs, infos)
@@ -393,6 +399,8 @@ def main(cfg: DictConfig) -> None:
                 for aid, plan in plans.items():
                     metrics.update({f"{aid}_lessons": len(plan),
                                     f"{aid}_strength": sum(x[2] for x in plan) / len(plan) if plan else 0.0})
+                    if study_telemetry is not None:
+                        study_telemetry.observe_plan(plan)
 
                 if tb.active:
                     for aid, plan in plans.items():
@@ -429,6 +437,8 @@ def main(cfg: DictConfig) -> None:
                             # Zero-LR optimizer calls are counted separately.
                             if any(float(g["lr"]) != 0.0 for g in opt.param_groups):
                                 bc_updates[aid] += 1
+                                if study_telemetry is not None:
+                                    study_telemetry.observe_imitation(aid, teacher, skill, gated=gate is not None)
                             else:
                                 bc_zero_lr_updates[aid] += 1
                         metrics.update({f"{aid}_bc_loss": loss, f"{aid}_omega": actor.get_omega()})
@@ -524,6 +534,7 @@ def main(cfg: DictConfig) -> None:
                 "wrapper_budget": budget, "meetings": meetings,
                 "imitation_updates_by_agent": bc_updates,
                 "zero_lr_imitation_updates_by_agent": bc_zero_lr_updates,
+                **(study_telemetry.summary() if study_telemetry is not None else {}),
                 "checkpoint": final.name, "checkpoint_sha256": h.hexdigest(),
             }
             # Only written after loop, final checkpoint and metrics flush succeeded.
