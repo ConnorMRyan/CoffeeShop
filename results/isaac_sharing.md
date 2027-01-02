@@ -9,7 +9,9 @@ clear single rooms of enemies. They never meet, but they can copy each other.
    their own experience. It was ahead in all three seeds, by 12, 9 and 6 points.
 2. **Three seeds can't confirm that.** The smallest p value they can give is 0.25, and that is what this comparison got.
 3. **The second measure disagrees.** When agents always play their likeliest action, own experience leads, 32.8% to 23.4%.
-4. **Copying everyone was last on both measures,** as in [Crafter](crafter_sharing.md). That isn't confirmed either.
+4. **Trust lifted the weakest agent.** The worst of the four agents cleared 39% of rooms with trust and 19% with self, while
+   the best did about equally well. We looked at this after seeing the scores, so it needs new seeds too.
+5. **Copying everyone was last on both measures,** as in [Crafter](crafter_sharing.md). That isn't confirmed either.
 
 ![Rooms cleared by each group](isaac_sharing.png)
 
@@ -101,24 +103,52 @@ A clean clear is one without taking damage. Trust cleared more rooms, but fewer 
 | none | 0, 0, 0 |
 | fixed | 1,600, 1,600, 1,600 |
 
+## Who gains from trust
+
+Each run has four agents, and they end up far apart. This shows the worst and the best of the four, by main measure, averaged over
+the three seeds.
+
+| Group | Worst agent | Best agent |
+|---|---|---|
+| trust | 39% | 58% |
+| gate | 32% | 55% |
+| self | 19% | 55% |
+| none | 20% | 55% |
+| fixed | 29% | 45% |
+
+With trust, the worst agent cleared 34% or more in every seed, and with self never more than 23%. That fits what trust is meant to do: an
+agent that is behind copies one that is ahead. Copying everyone also lifted the worst agent, but pulled the best one down.
+
 ## Reading the two measures
 
 Every group clears fewer rooms when it always takes the likeliest action, so these agents still rely on some randomness after this short
-training. That measure also varies much more between seeds: trust ranges from 11% to 31%. We don't know why trust
-loses more than self does. One possibility is that copying a peer leaves an agent less settled on its actions, as happened in
+training. That measure also varies much more between seeds: trust ranges from 11% to 31%. Single agents can
+collapse there: in one trust run, three of the four cleared 2% or less. We don't know why trust loses more than self does. One possibility is that copying a peer leaves an agent less settled on its actions, as happened in
 [Crafter](crafter_gate.md), but this study didn't record that.
 
 ## Limits
 
 - Three seeds, so treat the order of the groups as a lead to test and not as a finding.
+- The same seed doesn't repeat on another machine. We ran trust with seed 0 again elsewhere and got 46.5% instead of 53.9%, so single runs
+  move by several points for no reason of interest.
 - 100,000 steps per agent is short. The groups may order differently after longer training.
 - The rooms used for scoring here will also be used to choose what to try next, so a final claim needs the locked `test` rooms.
 - Trust against self is the comparison to confirm. It stands out here partly because there were nine to look at, so new seeds should be judged
   by themselves before they are pooled with these.
 
+## Next: eight new seeds
+
+[`experiments/isaac_more_seeds.sh`](../experiments/isaac_more_seeds.sh) runs trust and self with seeds 3 to 10, and stops if the code or
+settings differ from the first study. How it will be judged is fixed here, before it starts:
+
+- **Main:** trust minus self on the main measure, on the eight new seeds alone. Trust is confirmed if it leads with p below 0.05.
+- **Second:** the same test on each run's worst agent.
+- **Reported either way:** the likeliest-action measure, and all eleven seeds together.
+
 ## Run it again
 
-The study ran on a PC with [`experiments/isaac_sharing.py`](../experiments/isaac_sharing.py), which needs the separate `isaac_rl` package. Its docstring lists the
+The study ran on a PC, on commit eda5998, with [`experiments/isaac_sharing.py`](../experiments/isaac_sharing.py), which needs the separate `isaac_rl` package. Its docstring lists the
 commands. Each study freezes its seeds, settings and source code in a protocol file, so more seeds need a new protocol, made
 from the same version of the code if the results are to be pooled. Data:
-[`isaac_sharing.json`](isaac_sharing.json), the report as the script wrote it.
+[`isaac_sharing.json`](isaac_sharing.json), the report as the script wrote it. We checked it against the protocol and the
+15 per-run files, and recomputing it gave the same numbers.
