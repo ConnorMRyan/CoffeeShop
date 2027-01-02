@@ -220,6 +220,36 @@ class IsaacRLWrapper(SocialEnvWrapper):
             self._split_bank = list(self._mod.layout_bank(self.split))
             self._split_arrays = self._mod.arrays(self._split_bank)
 
+        self._is_jax = isinstance(self._rt, _JaxKeyBackend)
+        if self._is_jax:
+            jnp = self._rt._jnp
+            jax_mod = self._rt._jax
+            params = self._params
+
+            @jax_mod.jit
+            def _fused_step(agent_key, step_index, state, action):
+                step_key = jax_mod.random.fold_in(agent_key, step_index)
+                ns, obs, rew, done, info = self._mod.step(step_key, state, action, params)
+                scalars = jnp.array(
+                    [
+                        jnp.asarray(rew, dtype=jnp.float32),
+                        jnp.asarray(done, dtype=jnp.float32),
+                        jnp.asarray(info.get("terminated", False), dtype=jnp.float32),
+                        jnp.asarray(info.get("truncated", False), dtype=jnp.float32),
+                        jnp.asarray(info.get("episode_success", 0.0), dtype=jnp.float32),
+                        jnp.asarray(info.get("kills", 0.0), dtype=jnp.float32),
+                        jnp.asarray(info.get("rooms_cleared", 0.0), dtype=jnp.float32),
+                        jnp.asarray(info.get("damage_taken", 0.0), dtype=jnp.float32),
+                        jnp.asarray(info.get("damage_dealt", 0.0), dtype=jnp.float32),
+                    ],
+                    dtype=jnp.float32,
+                )
+                return ns, obs, scalars
+
+            self._fused_step_fn = _fused_step
+        else:
+            self._fused_step_fn = None
+
         self._step_fn = self._rt.jit(lambda k, s, a: self._mod.step(k, s, a, self._params))
         self._reset_fn = self._rt.jit(lambda k: self._mod.reset(k, self._params))
         self._reset_layout_fn = (
@@ -282,7 +312,7 @@ class IsaacRLWrapper(SocialEnvWrapper):
             state, obs = self._reset_fn(reset_key)
             info = {"split": self.split}
 
-        obs_np = np.asarray(obs, dtype=np.float32)
+        obs_np = np.array(obs, dtype=np.float32, copy=True)
         self._states[aid] = state
         self._obs[aid] = obs_np
         return obs_np, info
@@ -330,38 +360,68 @@ class IsaacRLWrapper(SocialEnvWrapper):
                 raise KeyError(f"Unknown agent_id {aid!r}")
             triple = decode_action(raw_action, allow_bombs=self.allow_bombs)
             tick = self._ep_ticks[aid]
-            step_key = self._rt.fold_in(
-                self._agent_keys[aid], self._ep_counts[aid] * 100003 + tick + 1
-            )
-            next_state, next_obs, reward, done, raw_info = self._step_fn(
-                step_key, self._states[aid], self._rt.action_array(triple)
-            )
-            obs_np = np.asarray(next_obs, dtype=np.float32)
+            step_index = self._ep_counts[aid] * 100003 + tick + 1
+            if self._fused_step_fn is not None:
+                next_state, next_obs, scalars = self._fused_step_fn(
+                    self._agent_keys[aid],
+                    step_index,
+                    self._states[aid],
+                    np.asarray(triple, dtype=np.int32),
+                )
+                obs_np = np.array(next_obs, dtype=np.float32, copy=True)
+                (
+                    reward_f,
+                    done_f,
+                    term_f,
+                    trunc_f,
+                    won_f,
+                    kills_f,
+                    rooms_f,
+                    dmg_taken_f,
+                    dmg_dealt_f,
+                ) = np.asarray(scalars, dtype=np.float32).tolist()
+                done_b = done_f > 0.5
+                terminated = term_f > 0.5
+                truncated = trunc_f > 0.5
+                won = won_f > 0.5
+            else:
+                step_key = self._rt.fold_in(self._agent_keys[aid], step_index)
+                next_state, next_obs, reward, done, raw_info = self._step_fn(
+                    step_key, self._states[aid], self._rt.action_array(triple)
+                )
+                obs_np = np.array(next_obs, dtype=np.float32, copy=True)
+                reward_f = float(reward)
+                done_b = bool(done)
+                terminated = bool(raw_info.get("terminated", False))
+                truncated = bool(raw_info.get("truncated", False))
+                won = bool(float(raw_info.get("episode_success", 0.0)) > 0.5)
+                kills_f = float(raw_info.get("kills", 0.0))
+                rooms_f = float(raw_info.get("rooms_cleared", 0.0))
+                dmg_taken_f = float(raw_info.get("damage_taken", 0.0))
+                dmg_dealt_f = float(raw_info.get("damage_dealt", 0.0))
+
             self._states[aid] = next_state
             self._obs[aid] = obs_np
             self._ep_ticks[aid] = tick + 1
             self._agent_steps[aid] += 1
 
-            terminated = bool(raw_info.get("terminated", False))
-            truncated = bool(raw_info.get("truncated", False))
-            if bool(done) and not (terminated or truncated):
+            if done_b and not (terminated or truncated):
                 terminated = True
-            won = bool(float(raw_info.get("episode_success", 0.0)) > 0.5)
             if terminated or truncated:
                 self._episodes_completed[aid] += 1
                 if won:
                     self._episodes_succeeded[aid] += 1
 
             obs_out[aid] = obs_np
-            rew_out[aid] = float(reward)
+            rew_out[aid] = reward_f
             term_out[aid] = terminated
             trunc_out[aid] = truncated
             info_out[aid] = {
                 "won": won,
-                "kills": float(raw_info.get("kills", 0.0)),
-                "rooms_cleared": float(raw_info.get("rooms_cleared", 0.0)),
-                "damage_taken": float(raw_info.get("damage_taken", 0.0)),
-                "damage_dealt": float(raw_info.get("damage_dealt", 0.0)),
+                "kills": kills_f,
+                "rooms_cleared": rooms_f,
+                "damage_taken": dmg_taken_f,
+                "damage_dealt": dmg_dealt_f,
                 "factorized_action": triple,
                 "agent_env_steps": self._agent_steps[aid],
             }
