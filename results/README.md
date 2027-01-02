@@ -24,10 +24,7 @@ Should each agent check shared moves against its own experience? See [picking_ad
 
 ## Crafter
 
-| Run | Config | Seed | Steps | Mean Reward | Notes |
-|-----|--------|------|-------|-------------|-------|
-| VanillaCrafter | `baseline_vanilla_ppo_crafter.yaml` | 0 | 1M | TODO | Baseline |
-| CoffeeShop_Crafter | `coffeeshop_crafter_comparison.yaml` | 0 | 1M | TODO | Social enabled |
+Does sharing help in a bigger world? No, it hurt: [crafter_sharing.md](crafter_sharing.md).
 
 ## Overcooked — cramped_room
 

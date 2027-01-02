@@ -57,6 +57,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { pattern: "crafter-*", path: checkpoints, merge-multiple: true }
       - run: |
-          uv run --no-project --with numpy --with polars python experiments/crafter_sharing.py score checkpoints --steps "$STEPS" --out scores.json | tee -a "$GITHUB_STEP_SUMMARY"
+          uv sync --extra crafter --locked
+          uv run --no-sync python experiments/crafter_sharing.py score checkpoints --steps "$STEPS" --out scores.json | tee -a "$GITHUB_STEP_SUMMARY"
+          uv run --no-sync python experiments/crafter_sharing.py explain checkpoints --steps "$STEPS" --out inside.json > /dev/null
       - uses: actions/upload-artifact@v4
-        with: { name: scores, path: scores.json }
+        with:
+          name: scores
+          path: |
+            scores.json
+            inside.json
