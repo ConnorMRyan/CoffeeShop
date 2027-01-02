@@ -18,7 +18,7 @@ that can: **copy a peer only at something it is measurably better at, and only w
    the trap maze (57% against 44%).
 5. **Fading and watching for clones did not help.** See "Which parts matter".
 
-These are toy worlds. In Crafter the gate [did worse than earned trust](crafter_gate.md), and than agents that only reuse their own experience.
+These are toy worlds. In Crafter the gate [hurt as tested here](crafter_gate.md), and did no harm without its rule about first successes.
 
 ## How it works
 

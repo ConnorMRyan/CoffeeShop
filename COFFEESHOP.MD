@@ -284,7 +284,7 @@ Sharing did worse than its control (difference -1.15, 95% interval -1.34 to -0.9
 
 A check made after seeing the scores suggests why. At the end, the policies of agents that shared had a mean entropy of 2.49, where 2.83 is uniformly random, against 1.61 for the control and 1.96 with no extra updates. They were also more alike. This fits the averaging of Section 6.4, but does not prove that it caused the lower scores.
 
-A later test, on updated code, let agents choose whom to copy. With earned trust, where an agent copies one peer that does better than it, the whole-run score was 5.18, against 4.98 for a fresh own-experience arm (difference +0.20, 95% interval +0.02 to +0.40, but p = 0.10, so the gain is unproven). A gate that copies only achievements where a peer is ahead scored 4.71, below the control (p = 0.016). It rarely closed, because one rare success in 100 episodes counted as being ahead.
+A later test, on updated code, let agents choose whom to copy. With earned trust, where an agent copies one peer that does better than it, the whole-run score was 5.18, against 4.98 for a fresh own-experience arm (difference +0.20, 95% interval +0.02 to +0.40, but p = 0.10, so the gain is unproven). A gate that copies only achievements where a peer is ahead scored 4.71, below the control (p = 0.016). It rarely closed, because one rare success in 100 episodes counted as being ahead. Rerun without that rule, it scored 5.03, above the first gate (p = 0.016) and level with the control (p = 0.60). Choosing whom to copy removed the harm, but no form of sharing has been shown to beat own experience in Crafter. Earned trust is now the default where agents play their own episodes.
 
 ### 6.7 Limitations
 
