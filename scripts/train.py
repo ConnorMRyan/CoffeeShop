@@ -87,6 +87,14 @@ def image_shape(encoder: str, env: SocialEnvWrapper):
     return None if encoder == "mlp" else env.image_shape
 
 
+def resolve_shared_reward(env_cfg: DictConfig, env: SocialEnvWrapper) -> bool:
+    """Default to unshared rewards when agents run independent episodes."""
+    explicit = env_cfg.get("shared_reward", None)
+    if explicit is not None:
+        return bool(explicit)
+    return not bool(getattr(env, "independent_episodes", False))
+
+
 def make_agent(name: str, obs_space=None, act_space=None, distributed: bool = False, obs_dim: int | None = None, agent_cfg=None,
                image_shape=None):
     name = name.lower()
@@ -165,7 +173,7 @@ def main(cfg: DictConfig) -> None:
         hidden_size=cfg.mediator.critic_hidden,
         learning_rate=cfg.mediator.critic_lr,
         gamma=cfg.mediator.gamma,
-        shared_reward=cfg.env.get("shared_reward", True),
+        shared_reward=resolve_shared_reward(cfg.env, env),
         baseline_filter=cfg.mediator.get("baseline_filter", True),
         gossip_dampener=cfg.mediator.get("gossip_dampener", False),
         image_shape=image_shape(cfg.mediator.get("encoder", "auto"), env),
