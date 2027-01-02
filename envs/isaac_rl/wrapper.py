@@ -29,6 +29,15 @@ from envs.base import SocialEnvWrapper
 
 ACTION_DIMS: Tuple[int, int, int] = (9, 5, 2)
 
+# Observational per-episode combat milestones for SkillGate & EpisodeLog (never alter rewards).
+SKILL_MILESTONES: Tuple[str, ...] = (
+    "first_hit",
+    "first_kill",
+    "multi_kill",
+    "room_clear",
+    "clean_clear",
+)
+
 # Friendly mode names -> isaac_rl module path.
 MODES: Dict[str, str] = {
     "combat": "isaac_rl.contract_combat",
@@ -267,6 +276,11 @@ class IsaacRLWrapper(SocialEnvWrapper):
         self._agent_steps: Dict[str, int] = {aid: 0 for aid in self.agent_ids}
         self._episodes_completed: Dict[str, int] = {aid: 0 for aid in self.agent_ids}
         self._episodes_succeeded: Dict[str, int] = {aid: 0 for aid in self.agent_ids}
+        self._ep_damage_dealt: Dict[str, float] = {aid: 0.0 for aid in self.agent_ids}
+        self._ep_damage_taken: Dict[str, float] = {aid: 0.0 for aid in self.agent_ids}
+        self._ep_kills: Dict[str, float] = {aid: 0.0 for aid in self.agent_ids}
+        self._ep_rooms_cleared: Dict[str, float] = {aid: 0.0 for aid in self.agent_ids}
+        self._ep_unlocked: Dict[str, set[str]] = {aid: set() for aid in self.agent_ids}
         self._init_agent_keys(self._base_seed)
 
     def _init_agent_keys(self, seed: int) -> None:
@@ -290,12 +304,56 @@ class IsaacRLWrapper(SocialEnvWrapper):
     def act_space(self) -> gym.Space:
         return gym.spaces.Discrete(self._act_dim)
 
+    @property
+    def achievements(self) -> List[str]:
+        """Observational per-episode combat milestones reported to EpisodeLog and SkillGate."""
+        return list(SKILL_MILESTONES)
+
+    def _reset_episode_milestones(self, aid: str) -> None:
+        self._ep_damage_dealt[aid] = 0.0
+        self._ep_damage_taken[aid] = 0.0
+        self._ep_kills[aid] = 0.0
+        self._ep_rooms_cleared[aid] = 0.0
+        self._ep_unlocked[aid] = set()
+
+    def _update_episode_milestones(
+        self,
+        aid: str,
+        *,
+        damage_dealt: float,
+        damage_taken: float,
+        kills: float,
+        rooms_cleared: float,
+        won: bool,
+    ) -> List[str]:
+        self._ep_damage_dealt[aid] += damage_dealt
+        self._ep_damage_taken[aid] += damage_taken
+        self._ep_kills[aid] += kills
+        self._ep_rooms_cleared[aid] += rooms_cleared
+
+        cleared = self._ep_rooms_cleared[aid] >= 1.0 or won
+        conditions = (
+            ("first_hit", self._ep_damage_dealt[aid] > 0.0),
+            ("first_kill", self._ep_kills[aid] >= 1.0),
+            ("multi_kill", self._ep_kills[aid] >= 2.0),
+            ("room_clear", cleared),
+            ("clean_clear", cleared and self._ep_damage_taken[aid] == 0.0),
+        )
+        seen = self._ep_unlocked[aid]
+        newly_unlocked: List[str] = []
+        for name, achieved in conditions:
+            if achieved and name not in seen:
+                seen.add(name)
+                newly_unlocked.append(name)
+        return newly_unlocked
+
     def _reset_one(self, aid: str) -> Tuple[np.ndarray, Dict[str, Any]]:
         if aid not in self._agent_keys:
             raise KeyError(f"Unknown agent_id {aid!r}")
         ep_idx = self._ep_counts[aid]
         self._ep_counts[aid] = ep_idx + 1
         self._ep_ticks[aid] = 0
+        self._reset_episode_milestones(aid)
 
         if self._split_arrays is not None and self._reset_layout_fn is not None and self._split_bank is not None:
             agent_idx = self.agent_ids.index(aid)
@@ -412,11 +470,20 @@ class IsaacRLWrapper(SocialEnvWrapper):
                 if won:
                     self._episodes_succeeded[aid] += 1
 
+            newly_unlocked = self._update_episode_milestones(
+                aid,
+                damage_dealt=dmg_dealt_f,
+                damage_taken=dmg_taken_f,
+                kills=kills_f,
+                rooms_cleared=rooms_f,
+                won=won,
+            )
+
             obs_out[aid] = obs_np
             rew_out[aid] = reward_f
             term_out[aid] = terminated
             trunc_out[aid] = truncated
-            info_out[aid] = {
+            info_entry: Dict[str, Any] = {
                 "won": won,
                 "kills": kills_f,
                 "rooms_cleared": rooms_f,
@@ -424,7 +491,11 @@ class IsaacRLWrapper(SocialEnvWrapper):
                 "damage_dealt": dmg_dealt_f,
                 "factorized_action": triple,
                 "agent_env_steps": self._agent_steps[aid],
+                "unlocked": newly_unlocked,
             }
+            if terminated or truncated:
+                info_entry["achievements"] = sorted(self._ep_unlocked[aid])
+            info_out[aid] = info_entry
 
         return obs_out, rew_out, term_out, trunc_out, info_out
 

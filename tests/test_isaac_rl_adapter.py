@@ -8,6 +8,7 @@ import pytest
 
 from envs.isaac_rl import (
     ACTION_DIMS,
+    SKILL_MILESTONES,
     IsaacRLWrapper,
     decode_action,
     encode_action,
@@ -209,3 +210,142 @@ def test_missing_isaac_rl_raises_helpful_import_error(monkeypatch):
     monkeypatch.setattr(importlib, "import_module", fake_import)
     with pytest.raises(ImportError, match="IsaacRLWrapper requires"):
         IsaacRLWrapper(mode="ranged")
+
+
+class _MilestoneBackend:
+    """Deterministic multi-enemy backend for testing all 5 Isaac skill milestones."""
+
+    OBS_DIM = 800
+    ACTION_DIMS = ACTION_DIMS
+    Params = _MockParams
+    DEFAULT_PARAMS = _MockParams(max_steps=8)
+
+    @staticmethod
+    def reset(key, params=_MockParams(max_steps=8)):
+        state = _MockState(tick=0, pos=0.0, target=0.0, done=False)
+        return state, np.zeros(800, dtype=np.float32)
+
+    @staticmethod
+    def step(key, state: _MockState, action, params=_MockParams(max_steps=8)):
+        # action=(move, aim, bomb):
+        #   aim=1 -> hit (damage_dealt=3.5)
+        #   aim=2 -> kill 1 enemy (damage_dealt=3.5, kills=1)
+        #   aim=3 -> clear room with 1 more kill (damage_dealt=3.5, kills=1, rooms_cleared=1, won)
+        #   move=2 -> take 0.5 damage
+        move, aim, _ = int(action[0]), int(action[1]), int(action[2])
+        dmg_taken = 0.5 if move == 2 else 0.0
+        dmg_dealt = 3.5 if aim in (1, 2, 3) else 0.0
+        kills = 1.0 if aim in (2, 3) else 0.0
+        cleared = 1.0 if aim == 3 else 0.0
+        won = aim == 3
+        next_tick = state.tick + 1
+        truncated = (not won) and (next_tick >= params.max_steps)
+        done = won or truncated
+        next_state = _MockState(tick=next_tick, pos=state.pos, target=state.target, done=done)
+        # Raw reward depends only on combat outcome; milestones must never modify it.
+        raw_reward = 0.025 * dmg_dealt + 1.0 * kills + 5.0 * cleared - 1.0 * dmg_taken - 0.002
+        info = {
+            "kills": kills,
+            "rooms_cleared": cleared,
+            "damage_taken": dmg_taken,
+            "damage_dealt": dmg_dealt,
+            "episode_success": 1.0 if won else 0.0,
+            "terminated": won,
+            "truncated": truncated,
+        }
+        return next_state, np.zeros(800, dtype=np.float32), raw_reward, done, info
+
+
+def test_skill_milestones_unlock_once_reset_per_episode_and_do_not_change_rewards():
+    env = IsaacRLWrapper(n_agents=2, allow_bombs=False, max_steps=8, backend=_MilestoneBackend)
+    assert tuple(env.achievements) == SKILL_MILESTONES
+    env.reset(seed=0)
+
+    hit_act = encode_action(0, 1, 0, allow_bombs=False)
+    kill_act = encode_action(0, 2, 0, allow_bombs=False)
+    clear_act = encode_action(0, 3, 0, allow_bombs=False)
+    hurt_hit_act = encode_action(2, 1, 0, allow_bombs=False)
+
+    # Step 1: agent_0 hits cleanly; agent_1 hits while taking damage.
+    _, r1, t1, tr1, i1 = env.step({"agent_0": hit_act, "agent_1": hurt_hit_act})
+    assert i1["agent_0"]["unlocked"] == ["first_hit"]
+    assert i1["agent_1"]["unlocked"] == ["first_hit"]
+    assert "achievements" not in i1["agent_0"]
+    assert r1["agent_0"] == pytest.approx(0.025 * 3.5 - 0.002)
+    assert r1["agent_1"] == pytest.approx(0.025 * 3.5 - 1.0 * 0.5 - 0.002)
+
+    # Step 2: repeated hit does NOT re-emit first_hit; first kill unlocks first_kill only.
+    _, r2, _, _, i2 = env.step({"agent_0": kill_act, "agent_1": hit_act})
+    assert i2["agent_0"]["unlocked"] == ["first_kill"]
+    assert i2["agent_1"]["unlocked"] == []
+    assert r2["agent_0"] == pytest.approx(0.025 * 3.5 + 1.0 - 0.002)
+    assert r2["agent_1"] == pytest.approx(0.025 * 3.5 - 0.002)
+
+    # Step 3: agent_0 clears cleanly with 2nd kill -> multi_kill + room_clear + clean_clear.
+    # agent_1 clears after taking damage on step 1 -> first_kill + room_clear, NO clean_clear.
+    _, r3, t3, _, i3 = env.step({"agent_0": clear_act, "agent_1": clear_act})
+    assert t3["agent_0"] and t3["agent_1"]
+    assert i3["agent_0"]["unlocked"] == ["multi_kill", "room_clear", "clean_clear"]
+    assert i3["agent_0"]["achievements"] == sorted(SKILL_MILESTONES)
+    assert i3["agent_1"]["unlocked"] == ["first_kill", "room_clear"]
+    assert "clean_clear" not in i3["agent_1"]["achievements"]
+    assert r3["agent_0"] == pytest.approx(0.025 * 3.5 + 1.0 + 5.0 - 0.002)
+    assert r3["agent_1"] == pytest.approx(0.025 * 3.5 + 1.0 + 5.0 - 0.002)
+
+    # Reset ONLY agent_0: agent_0 can unlock first_hit again; agent_1's state stays isolated.
+    env.reset_agent("agent_0")
+    _, _, _, _, i4 = env.step({"agent_0": hit_act})
+    assert i4["agent_0"]["unlocked"] == ["first_hit"]
+
+    # Full reset clears milestones for every agent.
+    env.reset(seed=1)
+    _, _, _, _, i5 = env.step({"agent_0": hit_act, "agent_1": hit_act})
+    assert i5["agent_0"]["unlocked"] == ["first_hit"]
+    assert i5["agent_1"]["unlocked"] == ["first_hit"]
+    env.close()
+
+
+def test_skill_milestones_integrate_with_skill_gate_and_episode_log(tmp_path):
+    from core_marl.experience_buffer import ExperienceBuffer
+    from core_marl.gate import GateConfig, SkillGate, leads_to
+    from utils.episodes import EpisodeLog
+
+    env = IsaacRLWrapper(n_agents=2, allow_bombs=False, max_steps=4, backend=_MilestoneBackend)
+    obs, _ = env.reset(seed=0)
+    buf = ExperienceBuffer(capacity=100)
+    gate = SkillGate(GateConfig(least=2, sure=1.0, first=True, by_skill=True))
+    ep_log = EpisodeLog(tmp_path / "episodes.jsonl", achievements=env.achievements)
+
+    clear_act = encode_action(0, 3, 0, allow_bombs=False)
+    idle_act = encode_action(0, 0, 0, allow_bombs=False)
+
+    # Run 3 episodes: agent_0 clears cleanly every time; agent_1 stays idle until truncation.
+    step_num = 0
+    for _ in range(12):
+        step_num += 1
+        actions = {"agent_0": clear_act, "agent_1": idle_act}
+        next_obs, rewards, term, trunc, infos = env.step(actions)
+        done = {aid: term[aid] or trunc[aid] for aid in env.agent_ids}
+        ep_log.add(step_num, rewards, done, infos)
+        buf.add(obs, actions, rewards, term, trunc, next_obs, infos)
+        obs = dict(next_obs)
+        for aid, finished in done.items():
+            if finished:
+                obs[aid] = env.reset_agent(aid)
+
+    batch = buf.export()
+    gate.watch(batch)
+    lessons = gate.lessons("agent_1")
+    lesson_skills = {skill for teacher, skill, strength in lessons if teacher == "agent_0" and strength > 0}
+    assert {"first_hit", "first_kill", "room_clear", "clean_clear"}.issubset(lesson_skills)
+
+    # Verify leads_to tags agent_0's steps with the unlocked milestones.
+    a0_unlocked = [info["agent_0"]["unlocked"] for info in batch.infos]
+    a0_ends = [t["agent_0"] or tr["agent_0"] for t, tr in zip(batch.terminated, batch.truncated)]
+    tagged = leads_to(a0_unlocked, a0_ends)
+    assert any("clean_clear" in skills for skills in tagged)
+
+    # EpisodeLog records achievements cleanly without error.
+    summary = ep_log.summary()
+    assert summary["crafter_score"] > 0.0
+    env.close()
