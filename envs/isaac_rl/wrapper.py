@@ -170,6 +170,9 @@ class IsaacRLWrapper(SocialEnvWrapper):
         ``DEFAULT_PARAMS``), ``reset(key, params)``, and
         ``step(key, state, action, params)``. Enables pure-Python unit testing
         without importing JAX or private packages.
+    batched:
+        Use the native JAX batched step when available. Set False for the
+        scalar reference path; protocol backends always use scalar steps.
     """
 
     independent_episodes = True
@@ -185,6 +188,7 @@ class IsaacRLWrapper(SocialEnvWrapper):
         env_params: Optional[Mapping[str, Any]] = None,
         render_mode: Optional[str] = None,
         backend: Optional[Any] = None,
+        batched: bool = True,
     ) -> None:
         if n_agents < 1:
             raise ValueError(f"n_agents must be >= 1, got {n_agents}")
@@ -230,6 +234,12 @@ class IsaacRLWrapper(SocialEnvWrapper):
             self._split_arrays = self._mod.arrays(self._split_bank)
 
         self._is_jax = isinstance(self._rt, _JaxKeyBackend)
+        self._use_batch = bool(batched and self._is_jax and callable(getattr(self._mod, "batch_step", None)))
+        self._batch_state = None
+        self._batch_keys = None
+        self._agent_index = {aid: i for i, aid in enumerate(self.agent_ids)}
+        self._batch_step_fn = None
+        self._batch_replace_fn = None
         if self._is_jax:
             jnp = self._rt._jnp
             jax_mod = self._rt._jax
@@ -256,6 +266,33 @@ class IsaacRLWrapper(SocialEnvWrapper):
                 return ns, obs, scalars
 
             self._fused_step_fn = _fused_step
+            if self._use_batch:
+                @jax_mod.jit
+                def _batch_step(agent_keys, step_indices, states, actions, active):
+                    keys = jax_mod.vmap(jax_mod.random.fold_in)(agent_keys, step_indices)
+                    ns, obs, rew, done, info = self._mod.batch_step(keys, states, actions, params)
+                    # An inactive lane may be speculatively computed by XLA,
+                    # but its exact prior state is retained. Its PRNG index,
+                    # host observation and episode/budget counters stay unchanged.
+                    def keep(new, old):
+                        mask = active.reshape((active.shape[0],) + (1,) * (old.ndim - 1))
+                        return jnp.where(mask, new, old)
+                    ns = jax_mod.tree.map(keep, ns, states)
+                    zero = jnp.zeros_like(rew)
+                    vals = (rew, done, info.get("terminated", zero), info.get("truncated", zero),
+                            info.get("episode_success", zero), info.get("kills", zero),
+                            info.get("rooms_cleared", zero), info.get("damage_taken", zero),
+                            info.get("damage_dealt", zero))
+                    scalars = jnp.stack([jnp.asarray(v, dtype=jnp.float32) for v in vals], axis=-1)
+                    # Single materialization of the full host-facing result.
+                    return ns, jnp.concatenate((jnp.asarray(obs, dtype=jnp.float32), scalars), axis=-1)
+
+                @jax_mod.jit
+                def _batch_replace(states, index, state):
+                    return jax_mod.tree.map(lambda a, b: a.at[index].set(b), states, state)
+
+                self._batch_step_fn = _batch_step
+                self._batch_replace_fn = _batch_replace
         else:
             self._fused_step_fn = None
 
@@ -287,6 +324,8 @@ class IsaacRLWrapper(SocialEnvWrapper):
         root = self._rt.key(seed)
         for idx, aid in enumerate(self.agent_ids):
             self._agent_keys[aid] = self._rt.fold_in(root, idx + 1)
+        if self._use_batch:
+            self._batch_keys = self._rt._jnp.stack([self._agent_keys[aid] for aid in self.agent_ids])
 
     @property
     def obs_dim(self) -> int:
@@ -371,7 +410,10 @@ class IsaacRLWrapper(SocialEnvWrapper):
             info = {"split": self.split}
 
         obs_np = np.array(obs, dtype=np.float32, copy=True)
-        self._states[aid] = state
+        if self._batch_state is not None:
+            self._batch_state = self._batch_replace_fn(self._batch_state, self._agent_index[aid], state)
+        else:
+            self._states[aid] = state
         self._obs[aid] = obs_np
         return obs_np, info
 
@@ -384,6 +426,8 @@ class IsaacRLWrapper(SocialEnvWrapper):
         if seed is not None:
             self._base_seed = int(seed)
         self._init_agent_keys(self._base_seed)
+        self._batch_state = None
+        self._states.clear()
         for aid in self.agent_ids:
             self._ep_counts[aid] = 0
             self._ep_ticks[aid] = 0
@@ -394,6 +438,12 @@ class IsaacRLWrapper(SocialEnvWrapper):
         info_dict: Dict[str, Dict[str, Any]] = {}
         for aid in self.agent_ids:
             obs_dict[aid], info_dict[aid] = self._reset_one(aid)
+        if self._use_batch:
+            self._batch_state = self._rt._jax.tree.map(
+                lambda *xs: self._rt._jnp.stack(xs),
+                *(self._states[aid] for aid in self.agent_ids),
+            )
+            self._states.clear()
         return obs_dict, info_dict
 
     def step(
@@ -405,7 +455,7 @@ class IsaacRLWrapper(SocialEnvWrapper):
         Dict[str, bool],
         Dict[str, Dict[str, Any]],
     ]:
-        if not self._states:
+        if self._batch_state is None and not self._states:
             raise RuntimeError("IsaacRLWrapper.reset() must be called before step()")
         obs_out: Dict[str, np.ndarray] = {}
         rew_out: Dict[str, float] = {}
@@ -413,13 +463,42 @@ class IsaacRLWrapper(SocialEnvWrapper):
         trunc_out: Dict[str, bool] = {}
         info_out: Dict[str, Dict[str, Any]] = {}
 
+        packed = None
+        decoded = {}
+        if self._batch_state is not None and actions:
+            n = len(self.agent_ids)
+            triples = np.zeros((n, 3), dtype=np.int32)
+            indices = np.zeros(n, dtype=np.uint32)
+            active = np.zeros(n, dtype=bool)
+            for aid, raw_action in actions.items():
+                if aid not in self._agent_index:
+                    raise KeyError(f"Unknown agent_id {aid!r}")
+                idx = self._agent_index[aid]
+                decoded[aid] = decode_action(raw_action, allow_bombs=self.allow_bombs)
+                triples[idx] = decoded[aid]
+                indices[idx] = (self._ep_counts[aid] * 100003 + self._ep_ticks[aid] + 1) & 0xffffffff
+                active[idx] = True
+            self._batch_state, result = self._batch_step_fn(
+                self._batch_keys, indices, self._batch_state, triples, active
+            )
+            packed = np.asarray(result, dtype=np.float32)
+
         for aid, raw_action in actions.items():
-            if aid not in self._states:
+            if packed is None and aid not in self._states:
                 raise KeyError(f"Unknown agent_id {aid!r}")
-            triple = decode_action(raw_action, allow_bombs=self.allow_bombs)
+            triple = decoded[aid] if packed is not None else decode_action(raw_action, allow_bombs=self.allow_bombs)
             tick = self._ep_ticks[aid]
             step_index = self._ep_counts[aid] * 100003 + tick + 1
-            if self._fused_step_fn is not None:
+            if packed is not None:
+                row = packed[self._agent_index[aid]]
+                obs_np = np.array(row[:self._obs_dim], dtype=np.float32, copy=True)
+                (reward_f, done_f, term_f, trunc_f, won_f, kills_f, rooms_f,
+                 dmg_taken_f, dmg_dealt_f) = row[self._obs_dim:].tolist()
+                done_b = done_f > 0.5
+                terminated = term_f > 0.5
+                truncated = trunc_f > 0.5
+                won = won_f > 0.5
+            elif self._fused_step_fn is not None:
                 next_state, next_obs, scalars = self._fused_step_fn(
                     self._agent_keys[aid],
                     step_index,
@@ -458,7 +537,8 @@ class IsaacRLWrapper(SocialEnvWrapper):
                 dmg_taken_f = float(raw_info.get("damage_taken", 0.0))
                 dmg_dealt_f = float(raw_info.get("damage_dealt", 0.0))
 
-            self._states[aid] = next_state
+            if packed is None:
+                self._states[aid] = next_state
             self._obs[aid] = obs_np
             self._ep_ticks[aid] = tick + 1
             self._agent_steps[aid] += 1
@@ -516,5 +596,6 @@ class IsaacRLWrapper(SocialEnvWrapper):
         }
 
     def close(self) -> None:
+        self._batch_state = None
         self._states.clear()
         self._obs.clear()
