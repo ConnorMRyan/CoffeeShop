@@ -37,7 +37,7 @@ sys.path.insert(0, str(ROOT))
 
 from utils.episodes import crafter_score, read_episodes  # noqa: E402
 
-GROUPS = {"sharing": ["run.copy_from=everyone"], "own": ["run.copy_from=self"], "none": ["run.openness=0"],
+GROUPS = {"sharing": ["run.copy_from=everyone", "mediator.earned_trust=false"], "own": ["run.copy_from=self"], "none": ["run.openness=0"],
           "trust": ["mediator.earned_trust=true"],
           "gate": ["mediator.skill_gate=true"],
           "sure": ["mediator.skill_gate=true", "mediator.gate_first_success=false"]}

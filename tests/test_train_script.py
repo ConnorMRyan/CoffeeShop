@@ -60,7 +60,7 @@ def test_crafter_records_finished_episodes_and_resumes(tmp_path):
 
 
 def test_copying_rate_is_set_by_openness_times_bc_lr(tmp_path):
-    _train(tmp_path, 256, extra=["agent.bc_lr=0.01", "run.openness=0.5"])
+    _train(tmp_path, 256, extra=["agent.bc_lr=0.01", "run.openness=0.5", "mediator.earned_trust=false"])
     ckpt = torch.load(tmp_path / "checkpoints" / "default_run" / "checkpoint_256.pt", weights_only=False)
     for saved in ckpt["agents"].values():
         assert saved["bc_optimizer"]["param_groups"][0]["lr"] == pytest.approx(0.005)
@@ -215,3 +215,32 @@ def test_installed_commands_find_their_code_and_settings(tmp_path, command):
                           cwd=tmp_path, env={**os.environ, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr[-2000:]
     assert "name: needle" in done.stdout
+
+
+@pytest.mark.parametrize("settings, independent, expected", [
+    ({}, True, True),
+    ({}, False, False),  # agents that share one reward have nobody better to copy
+    ({"run": {"copy_from": "self"}}, True, False),
+    ({"mediator": {"skill_gate": True}}, True, False),
+    ({"mediator": {"earned_trust": False}}, True, False),
+    ({"mediator": {"earned_trust": True}}, False, True),
+])
+def test_earned_trust_is_the_default_for_separate_episodes(settings, independent, expected):
+    from types import SimpleNamespace
+    from omegaconf import OmegaConf
+    from scripts.train import resolve_earned_trust
+    cfg = OmegaConf.merge({"run": {}, "mediator": {"earned_trust": "auto"}}, settings)
+    assert resolve_earned_trust(cfg, SimpleNamespace(independent_episodes=independent)) is expected
+
+
+def test_only_the_trust_arms_of_the_studies_use_earned_trust():
+    from types import SimpleNamespace
+    from hydra import compose, initialize_config_dir
+    from experiments import crafter_sharing, isaac_sharing
+    from scripts.train import resolve_earned_trust
+    with initialize_config_dir(str(ROOT / "conf"), version_base=None):
+        for arms, world, others in ((isaac_sharing.ARMS, "isaac_rl", ("self", "fixed", "gate", "none")),
+                                    (crafter_sharing.GROUPS, "crafter", ("sharing", "own", "gate", "sure"))):
+            on = {a for a, settings in arms.items()
+                  if resolve_earned_trust(compose("config", [f"env={world}", *settings]), SimpleNamespace(independent_episodes=True))}
+            assert "trust" in on and not on & set(others)

@@ -5,7 +5,7 @@ step budgets (without modifying rewards or simulator mechanics):
 
 - ``none``:  independent PPO, no imitation updates (``run.openness=0``)
 - ``self``:  self-copy control (``run.copy_from=self``, ``run.openness=0.2``)
-- ``fixed``: fixed-openness sharing from everyone (``run.copy_from=everyone``)
+- ``fixed``: fixed-openness sharing from everyone (``run.copy_from=everyone``, ``mediator.earned_trust=false``)
 - ``trust``: earned trust teacher selection (``mediator.earned_trust=true``)
 - ``gate``:  skill-gated sharing (``mediator.skill_gate=true``)
 
@@ -56,9 +56,10 @@ DEFAULT_OPENNESS = 0.2
 DEFAULT_IMITATION_STEPS = 8
 
 ARMS: Dict[str, List[str]] = {
-    "none": ["run.openness=0"],
+    "none": ["run.openness=0", "mediator.earned_trust=false"],
     "self": ["run.copy_from=self", f"run.openness={DEFAULT_OPENNESS}"],
-    "fixed": ["run.copy_from=everyone", f"run.openness={DEFAULT_OPENNESS}"],
+    # Earned trust would otherwise be on by default here, which would make this the trust arm
+    "fixed": ["run.copy_from=everyone", f"run.openness={DEFAULT_OPENNESS}", "mediator.earned_trust=false"],
     "trust": [
         "run.copy_from=everyone",
         f"run.openness={DEFAULT_OPENNESS}",
