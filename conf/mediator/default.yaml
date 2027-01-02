@@ -5,7 +5,7 @@ critic_hidden: 1024
 encoder: auto   # cnn for worlds seen as images, such as Crafter, and mlp for the rest; or name one
 baseline_filter: true   # agents skip shared episodes that did worse than their own average
 gossip_dampener: false  # everyone copies less while the population is doing badly; see results/poison_test.md
-earned_trust: false     # agents copy one teacher at a time, and trust those it pays off to copy; see results/poison_test.md
+earned_trust: auto      # agents copy one teacher at a time, and trust those it pays off to copy; auto is on where agents play their own episodes; see results/crafter_gate.md
 skill_gate: false       # agents copy a peer only at a skill where it is ahead, and less when that does not pay off; see results/gate.md
 gate_first_success: true  # the gate also counts a peer as ahead at anything it did lately and the learner didn't
 picking_advice: false   # each agent ignores shared moves that ended its own episodes and favors those of its latest good one; see results/picking_advice.md

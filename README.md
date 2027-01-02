@@ -40,7 +40,7 @@ Picking by surprise failed because nearly every pick was the same step, the last
 2. Agents send their steps to a shared buffer. The Mediator's critic scores each step by how much better the rest of the episode went than it expected.
 3. At regular meetings, agents draw steps in proportion to those scores and learn to imitate them. Openness sets the size of each imitation step.
 
-Optional defenses decide which shared steps an agent accepts: a reward filter, a dampener, earned trust, and a check against the agent's own experience. [`conf/mediator/default.yaml`](conf/mediator/default.yaml) switches them on and off.
+Optional defenses decide which shared steps an agent accepts: a reward filter, a dampener, earned trust, and a check against the agent's own experience. [`conf/mediator/default.yaml`](conf/mediator/default.yaml) switches them on and off. Earned trust is on by default where each agent plays its own episodes, and off where agents share one reward, as in Overcooked.
 
 [COFFEESHOP.MD](COFFEESHOP.MD) is the draft paper, with the design, related work and limitations.
 

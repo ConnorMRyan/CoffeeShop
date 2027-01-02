@@ -80,6 +80,18 @@ def resolve_shared_reward(env_cfg: DictConfig, env: SocialEnvWrapper) -> bool:
     return not bool(getattr(env, "independent_episodes", False))
 
 
+def resolve_earned_trust(cfg: DictConfig, env: SocialEnvWrapper) -> bool:
+    """On by default where agents play their own episodes, unless another setting already says whom to copy.
+
+    Agents that share one reward, as in Overcooked, all seem equally good, so they would never find a teacher.
+    """
+    setting = cfg.mediator.get("earned_trust", "auto")
+    if setting != "auto":
+        return bool(setting)
+    chosen = cfg.run.get("copy_from", "everyone") != "everyone" or cfg.mediator.get("skill_gate", False)
+    return bool(getattr(env, "independent_episodes", False)) and not chosen
+
+
 def make_agent(name: str, obs_space=None, act_space=None, distributed: bool = False, obs_dim: int | None = None, agent_cfg=None,
                image_shape=None, buffer_capacity: int | None = None):
     name = name.lower()
@@ -168,7 +180,7 @@ def main(cfg: DictConfig) -> None:
         image_shape=image_shape(cfg.mediator.get("encoder", "auto"), env),
     )
     mediator = CoffeeShopMediator(env, config=mediator_cfg)
-    trust = EarnedTrust() if cfg.mediator.get("earned_trust", False) else None
+    trust = EarnedTrust() if resolve_earned_trust(cfg, env) else None
     gate = SkillGate(GateConfig(first=cfg.mediator.get("gate_first_success", True))) if cfg.mediator.get("skill_gate", False) else None
     picker = AdvicePicker() if cfg.mediator.get("picking_advice", False) else None
 

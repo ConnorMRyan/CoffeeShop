@@ -125,6 +125,13 @@ to succeed at, and some agent is always first at one of them. This fits the lowe
 is the same runs without that rule (`mediator.gate_first_success=false`), which are under way. In the
 [small worlds](gate.md) dropping it cost 8 points in the trap maze and 5 in steering from nothing, and changed nothing elsewhere.
 
+## What changed because of this
+
+Earned trust is now the default (`mediator.earned_trust=auto`) where each agent plays its own episodes, as in Crafter. It stays off where
+agents share one reward, as in Overcooked: everyone looks equally good there, so nobody would be copied, and copying everyone
+[helped in one kitchen](../experiments/sharing_comparison/RESULTS.md). In the trap maze earned trust did worse than copying everyone
+(42% against 57%, [gate.md](gate.md)), so `mediator.earned_trust=false` is worth a try where good routes are hard to copy.
+
 ## Limits
 
 - Five seeds can show large differences only.
