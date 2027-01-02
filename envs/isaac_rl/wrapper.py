@@ -1,0 +1,389 @@
+"""CoffeeShop SocialEnvWrapper adapter for Isaac-RL vectorized dungeon environments.
+
+Each CoffeeShop agent controls its own independent environment instance
+(``independent_episodes = True``) under identical environment-step budgets,
+sharing experience through the centralized ``CoffeeShopMediator``.
+
+Design notes:
+- ``isaac_rl`` and ``jax`` are lazily imported so CoffeeShop stays runnable
+  without installing private or optional accelerator packages.
+- Factorized ``(move=9, aim=5, bomb=2)`` actions map bijectively to a scalar
+  ``gym.spaces.Discrete`` space (90 with bombs enabled, 45 without) for drop-in
+  compatibility with CoffeeShop's ``PPOAgent`` and ``ExperienceBuffer``. Explicit
+  3-tuples ``(move, aim, bomb)`` are also accepted in ``step()``.
+- Deterministic per-agent PRNG streams guarantee ``reset_agent(aid)`` never
+  perturbs another agent's trajectory or evaluation split.
+- Built-in environment-step and episode counters support matched-budget
+  comparisons across no-sharing, fixed-openness, adaptive-openness, and trust
+  arms on disjoint ``train`` / ``dev`` / ``test`` curriculum splits.
+"""
+from __future__ import annotations
+
+import importlib
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+import gymnasium as gym
+import numpy as np
+
+from envs.base import SocialEnvWrapper
+
+ACTION_DIMS: Tuple[int, int, int] = (9, 5, 2)
+
+# Friendly mode names -> isaac_rl module path.
+MODES: Dict[str, str] = {
+    "combat": "isaac_rl.contract_combat",
+    "curriculum_combat": "isaac_rl.curriculum_combat",
+    "ranged": "isaac_rl.curriculum_ranged",
+    "aim": "isaac_rl.curriculum_aim",
+    "floor": "isaac_rl.floor",
+    "floor_pickups": "isaac_rl.floor_pickups",
+    "floor_grid": "isaac_rl.floor_grid",
+}
+
+
+def encode_action(move: int, aim: int, bomb: int = 0, *, allow_bombs: bool = True) -> int:
+    """Pack factorized ``(move, aim, bomb)`` indices into a scalar Discrete id."""
+    m, a, b = int(move), int(aim), int(bomb)
+    if not (0 <= m < ACTION_DIMS[0] and 0 <= a < ACTION_DIMS[1] and 0 <= b < ACTION_DIMS[2]):
+        raise ValueError(f"Action {(m, a, b)} out of bounds for dims {ACTION_DIMS}")
+    if not allow_bombs:
+        if b != 0:
+            raise ValueError("bomb action must be 0 when allow_bombs=False")
+        return m * ACTION_DIMS[1] + a
+    return (m * ACTION_DIMS[1] + a) * ACTION_DIMS[2] + b
+
+
+def decode_action(action: Any, *, allow_bombs: bool = True) -> Tuple[int, int, int]:
+    """Unpack either a scalar Discrete id or a 3-element factorized action."""
+    if isinstance(action, (tuple, list, np.ndarray)):
+        arr = np.asarray(action, dtype=np.int64).reshape(-1)
+        if arr.size == 1:
+            action = int(arr[0])
+        elif arr.size == 3:
+            m, a, b = int(arr[0]), int(arr[1]), int(arr[2])
+            if not allow_bombs:
+                b = 0
+            encode_action(m, a, b, allow_bombs=allow_bombs)
+            return (m, a, b)
+        else:
+            raise ValueError(f"Expected scalar or 3-element action, got shape {arr.shape}")
+
+    idx = int(action)
+    limit = ACTION_DIMS[0] * ACTION_DIMS[1] * (ACTION_DIMS[2] if allow_bombs else 1)
+    if not (0 <= idx < limit):
+        raise ValueError(f"Discrete action {idx} out of range [0, {limit})")
+    if not allow_bombs:
+        return (idx // ACTION_DIMS[1], idx % ACTION_DIMS[1], 0)
+    bomb = idx % ACTION_DIMS[2]
+    rem = idx // ACTION_DIMS[2]
+    return (rem // ACTION_DIMS[1], rem % ACTION_DIMS[1], bomb)
+
+
+def _load_isaac_backend(mode: str) -> Tuple[Any, Any]:
+    """Lazily import ``jax`` and the requested ``isaac_rl`` environment module."""
+    if mode not in MODES:
+        raise ValueError(f"Unknown isaac_rl mode {mode!r}; expected one of {sorted(MODES)}")
+    try:
+        jax = importlib.import_module("jax")
+        module = importlib.import_module(MODES[mode])
+    except ImportError as exc:
+        raise ImportError(
+            "IsaacRLWrapper requires the `isaac_rl` package and `jax`. "
+            "Install them in your environment (e.g. `pip install -e /path/to/isaac-rl`) "
+            "or pass an explicit `backend=` protocol object for testing."
+        ) from exc
+    return jax, module
+
+
+class _NumpyKeyBackend:
+    """Fallback PRNG key adapter for non-JAX protocol backends used in unit tests."""
+
+    @staticmethod
+    def key(seed: int) -> int:
+        return int(seed) & 0xFFFFFFFF
+
+    @staticmethod
+    def fold_in(key: int, data: int) -> int:
+        x = ((int(key) ^ ((int(data) + 1) * 0x9E3779B1)) * 0x85EBCA6B) & 0xFFFFFFFF
+        return x ^ (x >> 13)
+
+    @staticmethod
+    def jit(fn):
+        return fn
+
+    @staticmethod
+    def action_array(triple: Tuple[int, int, int]) -> np.ndarray:
+        return np.asarray(triple, dtype=np.int32)
+
+
+class _JaxKeyBackend:
+    """Thin wrapper around JAX PRNG keys and JIT compilation."""
+
+    def __init__(self, jax_mod: Any) -> None:
+        self._jax = jax_mod
+        self._jnp = importlib.import_module("jax.numpy")
+
+    def key(self, seed: int) -> Any:
+        return self._jax.random.PRNGKey(int(seed) & 0xFFFFFFFF)
+
+    def fold_in(self, key: Any, data: int) -> Any:
+        return self._jax.random.fold_in(key, int(data))
+
+    def jit(self, fn):
+        return self._jax.jit(fn)
+
+    def action_array(self, triple: Tuple[int, int, int]) -> Any:
+        return self._jnp.asarray(triple, dtype=self._jnp.int32)
+
+
+class IsaacRLWrapper(SocialEnvWrapper):
+    """Independent-episode multi-agent CoffeeShop wrapper for Isaac-RL.
+
+    Parameters
+    ----------
+    n_agents:
+        Number of independent learners in the CoffeeShop population.
+    mode:
+        Isaac-RL environment key (see ``MODES``). Defaults to ``"ranged"``.
+    split:
+        Layout split for curriculum modes exposing ``layout_bank(split)`` and
+        ``reset_layout`` (``"train"``, ``"dev"``, or ``"test"``). Ignored for
+        non-curriculum modes.
+    allow_bombs:
+        If ``True``, expose 90 discrete actions ``(9 x 5 x 2)``. If ``False``,
+        expose 45 discrete actions ``(9 x 5)`` with ``bomb=0``.
+    seed:
+        Base deterministic seed; each agent receives an isolated sub-stream.
+    env_params:
+        Optional mapping of overrides forwarded to ``module.Params._replace``.
+    backend:
+        Optional pre-loaded module implementing ``OBS_DIM``, ``Params`` (or
+        ``DEFAULT_PARAMS``), ``reset(key, params)``, and
+        ``step(key, state, action, params)``. Enables pure-Python unit testing
+        without importing JAX or private packages.
+    """
+
+    independent_episodes = True
+
+    def __init__(
+        self,
+        n_agents: int = 4,
+        mode: str = "ranged",
+        split: str = "train",
+        allow_bombs: bool = False,
+        seed: int = 0,
+        max_steps: Optional[int] = None,
+        env_params: Optional[Mapping[str, Any]] = None,
+        render_mode: Optional[str] = None,
+        backend: Optional[Any] = None,
+    ) -> None:
+        if n_agents < 1:
+            raise ValueError(f"n_agents must be >= 1, got {n_agents}")
+        if split not in ("train", "dev", "test"):
+            raise ValueError(f"split must be 'train', 'dev', or 'test', got {split!r}")
+        super().__init__([f"agent_{i}" for i in range(n_agents)])
+
+        self.mode = mode
+        self.split = split
+        self.allow_bombs = bool(allow_bombs)
+        self.render_mode = render_mode
+        self._base_seed = int(seed)
+
+        if backend is None:
+            jax_mod, module = _load_isaac_backend(mode)
+            self._rt: Any = _JaxKeyBackend(jax_mod)
+            self._mod = module
+        else:
+            self._rt = _NumpyKeyBackend()
+            self._mod = backend
+
+        base_params = getattr(self._mod, "DEFAULT_PARAMS", None)
+        if base_params is None:
+            base_params = self._mod.Params()
+        overrides = dict(env_params or {})
+        if max_steps is not None and hasattr(base_params, "_replace") and "max_steps" in base_params._fields:
+            overrides["max_steps"] = int(max_steps)
+        self._params = base_params._replace(**overrides) if overrides and hasattr(base_params, "_replace") else base_params
+
+        self._obs_dim = int(getattr(self._mod, "OBS_DIM"))
+        self._act_dim = ACTION_DIMS[0] * ACTION_DIMS[1] * (ACTION_DIMS[2] if self.allow_bombs else 1)
+
+        # Optional deterministic split bank (for dev/test evaluation without train leakage)
+        self._split_bank: Optional[List[Dict[str, Any]]] = None
+        self._split_arrays: Optional[Dict[str, np.ndarray]] = None
+        if (
+            self.split != "train"
+            and hasattr(self._mod, "layout_bank")
+            and hasattr(self._mod, "arrays")
+            and hasattr(self._mod, "reset_layout")
+        ):
+            self._split_bank = list(self._mod.layout_bank(self.split))
+            self._split_arrays = self._mod.arrays(self._split_bank)
+
+        self._step_fn = self._rt.jit(lambda k, s, a: self._mod.step(k, s, a, self._params))
+        self._reset_fn = self._rt.jit(lambda k: self._mod.reset(k, self._params))
+        self._reset_layout_fn = (
+            self._rt.jit(lambda layout: self._mod.reset_layout(layout, self._params))
+            if self._split_arrays is not None
+            else None
+        )
+
+        # Per-agent isolated state, RNG, observations, and matched-budget accounting
+        self._states: Dict[str, Any] = {}
+        self._obs: Dict[str, np.ndarray] = {}
+        self._agent_keys: Dict[str, Any] = {}
+        self._ep_counts: Dict[str, int] = {aid: 0 for aid in self.agent_ids}
+        self._ep_ticks: Dict[str, int] = {aid: 0 for aid in self.agent_ids}
+        self._agent_steps: Dict[str, int] = {aid: 0 for aid in self.agent_ids}
+        self._episodes_completed: Dict[str, int] = {aid: 0 for aid in self.agent_ids}
+        self._episodes_succeeded: Dict[str, int] = {aid: 0 for aid in self.agent_ids}
+        self._init_agent_keys(self._base_seed)
+
+    def _init_agent_keys(self, seed: int) -> None:
+        root = self._rt.key(seed)
+        for idx, aid in enumerate(self.agent_ids):
+            self._agent_keys[aid] = self._rt.fold_in(root, idx + 1)
+
+    @property
+    def obs_dim(self) -> int:
+        return self._obs_dim
+
+    @property
+    def action_dim(self) -> int:
+        return self._act_dim
+
+    @property
+    def obs_space(self) -> gym.Space:
+        return gym.spaces.Box(-np.inf, np.inf, (self._obs_dim,), dtype=np.float32)
+
+    @property
+    def act_space(self) -> gym.Space:
+        return gym.spaces.Discrete(self._act_dim)
+
+    def _reset_one(self, aid: str) -> Tuple[np.ndarray, Dict[str, Any]]:
+        if aid not in self._agent_keys:
+            raise KeyError(f"Unknown agent_id {aid!r}")
+        ep_idx = self._ep_counts[aid]
+        self._ep_counts[aid] = ep_idx + 1
+        self._ep_ticks[aid] = 0
+
+        if self._split_arrays is not None and self._reset_layout_fn is not None and self._split_bank is not None:
+            agent_idx = self.agent_ids.index(aid)
+            row = (agent_idx + ep_idx * len(self.agent_ids)) % len(self._split_bank)
+            layout = {k: v[row] for k, v in self._split_arrays.items()}
+            state, obs = self._reset_layout_fn(layout)
+            info: Dict[str, Any] = {
+                "split": self.split,
+                "layout_index": row,
+                "layout_name": self._split_bank[row].get("name", f"{self.split}-{row}"),
+            }
+        else:
+            reset_key = self._rt.fold_in(self._agent_keys[aid], ep_idx * 1009 + 17)
+            state, obs = self._reset_fn(reset_key)
+            info = {"split": self.split}
+
+        obs_np = np.asarray(obs, dtype=np.float32)
+        self._states[aid] = state
+        self._obs[aid] = obs_np
+        return obs_np, info
+
+    def reset_agent(self, aid: str) -> np.ndarray:
+        """Start one agent's next episode without disturbing other agents."""
+        obs, _ = self._reset_one(aid)
+        return obs
+
+    def reset(self, seed: int | None = None) -> Tuple[Dict[str, np.ndarray], Dict[str, Dict[str, Any]]]:
+        if seed is not None:
+            self._base_seed = int(seed)
+        self._init_agent_keys(self._base_seed)
+        for aid in self.agent_ids:
+            self._ep_counts[aid] = 0
+            self._ep_ticks[aid] = 0
+            self._agent_steps[aid] = 0
+            self._episodes_completed[aid] = 0
+            self._episodes_succeeded[aid] = 0
+        obs_dict: Dict[str, np.ndarray] = {}
+        info_dict: Dict[str, Dict[str, Any]] = {}
+        for aid in self.agent_ids:
+            obs_dict[aid], info_dict[aid] = self._reset_one(aid)
+        return obs_dict, info_dict
+
+    def step(
+        self, actions: Dict[str, Any]
+    ) -> Tuple[
+        Dict[str, np.ndarray],
+        Dict[str, float],
+        Dict[str, bool],
+        Dict[str, bool],
+        Dict[str, Dict[str, Any]],
+    ]:
+        if not self._states:
+            raise RuntimeError("IsaacRLWrapper.reset() must be called before step()")
+        obs_out: Dict[str, np.ndarray] = {}
+        rew_out: Dict[str, float] = {}
+        term_out: Dict[str, bool] = {}
+        trunc_out: Dict[str, bool] = {}
+        info_out: Dict[str, Dict[str, Any]] = {}
+
+        for aid, raw_action in actions.items():
+            if aid not in self._states:
+                raise KeyError(f"Unknown agent_id {aid!r}")
+            triple = decode_action(raw_action, allow_bombs=self.allow_bombs)
+            tick = self._ep_ticks[aid]
+            step_key = self._rt.fold_in(
+                self._agent_keys[aid], self._ep_counts[aid] * 100003 + tick + 1
+            )
+            next_state, next_obs, reward, done, raw_info = self._step_fn(
+                step_key, self._states[aid], self._rt.action_array(triple)
+            )
+            obs_np = np.asarray(next_obs, dtype=np.float32)
+            self._states[aid] = next_state
+            self._obs[aid] = obs_np
+            self._ep_ticks[aid] = tick + 1
+            self._agent_steps[aid] += 1
+
+            terminated = bool(raw_info.get("terminated", False))
+            truncated = bool(raw_info.get("truncated", False))
+            if bool(done) and not (terminated or truncated):
+                terminated = True
+            won = bool(float(raw_info.get("episode_success", 0.0)) > 0.5)
+            if terminated or truncated:
+                self._episodes_completed[aid] += 1
+                if won:
+                    self._episodes_succeeded[aid] += 1
+
+            obs_out[aid] = obs_np
+            rew_out[aid] = float(reward)
+            term_out[aid] = terminated
+            trunc_out[aid] = truncated
+            info_out[aid] = {
+                "won": won,
+                "kills": float(raw_info.get("kills", 0.0)),
+                "rooms_cleared": float(raw_info.get("rooms_cleared", 0.0)),
+                "damage_taken": float(raw_info.get("damage_taken", 0.0)),
+                "damage_dealt": float(raw_info.get("damage_dealt", 0.0)),
+                "factorized_action": triple,
+                "agent_env_steps": self._agent_steps[aid],
+            }
+
+        return obs_out, rew_out, term_out, trunc_out, info_out
+
+    def get_global_obs(self) -> np.ndarray:
+        if not self._obs:
+            return np.zeros(self._obs_dim * len(self.agent_ids), dtype=np.float32)
+        return np.concatenate([self._obs[aid] for aid in self.agent_ids], axis=-1)
+
+    def budget_summary(self) -> Dict[str, Any]:
+        """Return per-agent step/episode accounting for matched-budget MARL studies."""
+        return {
+            "mode": self.mode,
+            "split": self.split,
+            "total_env_steps": int(sum(self._agent_steps.values())),
+            "agent_env_steps": dict(self._agent_steps),
+            "episodes_completed": dict(self._episodes_completed),
+            "episodes_succeeded": dict(self._episodes_succeeded),
+        }
+
+    def close(self) -> None:
+        self._states.clear()
+        self._obs.clear()

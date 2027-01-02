@@ -67,6 +67,9 @@ def make_env(name: str, params: Dict[str, Any], seed: Optional[int] = None) -> S
     elif name == "aisaac":
         from envs.aisaac.wrapper import AIsaacWrapper
         env = AIsaacWrapper(**params)
+    elif name == "isaac_rl":
+        from envs.isaac_rl.wrapper import IsaacRLWrapper
+        env = IsaacRLWrapper(**params)
     elif name == "needle":
         from envs.needle.wrapper import NeedleWrapper
         env = NeedleWrapper(**params)
