@@ -307,6 +307,7 @@ A later test, on updated code, let agents choose whom to copy. With earned trust
 - Crafter: [`results/crafter_sharing.md`](results/crafter_sharing.md)
 - A gate that copies only from agents that are ahead: [`results/gate.md`](results/gate.md)
 - Earned trust and the gate in Crafter: [`results/crafter_gate.md`](results/crafter_gate.md)
+- All five ways of copying in Isaac-RL, 3 seeds: [`results/isaac_sharing.md`](results/isaac_sharing.md)
 - Overcooked: [results by seed](experiments/sharing_comparison/RESULTS.md) and [code](experiments/sharing_comparison/README.md), with the runs of the [first](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53055658180), [second](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53078698347), [third](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53099298911) and [fourth](https://github.com/ConnorMRyan/CoffeeShop/actions/runs/53146272608) tests
 
 ---

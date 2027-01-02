@@ -1,0 +1,837 @@
+{
+  "schema": "coffeeshop-isaac-sharing-v2",
+  "arms": {
+    "fixed": {
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "primary_stochastic_clear_rates": [
+        0.37890625,
+        0.3671875,
+        0.3671875
+      ],
+      "primary_stochastic_mean_clear_rate": 0.37109375,
+      "secondary_greedy_clear_rates": [
+        0.19921875,
+        0.15234375,
+        0.203125
+      ],
+      "secondary_greedy_mean_clear_rate": 0.18489583333333334,
+      "actual_env_transitions": [
+        400000,
+        400000,
+        400000
+      ],
+      "total_imitation_updates": [
+        1600,
+        1600,
+        1600
+      ],
+      "milestone_rates_by_seed": {
+        "stochastic": [
+          {
+            "first_hit": 0.8671875,
+            "first_kill": 0.68359375,
+            "multi_kill": 0.16796875,
+            "room_clear": 0.37890625,
+            "clean_clear": 0.04296875
+          },
+          {
+            "first_hit": 0.89453125,
+            "first_kill": 0.6953125,
+            "multi_kill": 0.125,
+            "room_clear": 0.3671875,
+            "clean_clear": 0.046875
+          },
+          {
+            "first_hit": 0.90234375,
+            "first_kill": 0.68359375,
+            "multi_kill": 0.16015625,
+            "room_clear": 0.3671875,
+            "clean_clear": 0.0234375
+          }
+        ],
+        "greedy": [
+          {
+            "first_hit": 0.640625,
+            "first_kill": 0.4609375,
+            "multi_kill": 0.10546875,
+            "room_clear": 0.19921875,
+            "clean_clear": 0.05078125
+          },
+          {
+            "first_hit": 0.515625,
+            "first_kill": 0.390625,
+            "multi_kill": 0.046875,
+            "room_clear": 0.15234375,
+            "clean_clear": 0.03515625
+          },
+          {
+            "first_hit": 0.69140625,
+            "first_kill": 0.53515625,
+            "multi_kill": 0.09375,
+            "room_clear": 0.203125,
+            "clean_clear": 0.0546875
+          }
+        ]
+      },
+      "conditional_milestone_rates_by_seed": {
+        "stochastic": [
+          {
+            "first_hit": 0.8671875,
+            "first_kill": 0.68359375,
+            "multi_kill": 0.3359375,
+            "room_clear": 0.37890625,
+            "clean_clear": 0.04296875
+          },
+          {
+            "first_hit": 0.89453125,
+            "first_kill": 0.6953125,
+            "multi_kill": 0.25,
+            "room_clear": 0.3671875,
+            "clean_clear": 0.046875
+          },
+          {
+            "first_hit": 0.90234375,
+            "first_kill": 0.68359375,
+            "multi_kill": 0.3203125,
+            "room_clear": 0.3671875,
+            "clean_clear": 0.0234375
+          }
+        ],
+        "greedy": [
+          {
+            "first_hit": 0.640625,
+            "first_kill": 0.4609375,
+            "multi_kill": 0.2109375,
+            "room_clear": 0.19921875,
+            "clean_clear": 0.05078125
+          },
+          {
+            "first_hit": 0.515625,
+            "first_kill": 0.390625,
+            "multi_kill": 0.09375,
+            "room_clear": 0.15234375,
+            "clean_clear": 0.03515625
+          },
+          {
+            "first_hit": 0.69140625,
+            "first_kill": 0.53515625,
+            "multi_kill": 0.1875,
+            "room_clear": 0.203125,
+            "clean_clear": 0.0546875
+          }
+        ]
+      }
+    },
+    "gate": {
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "primary_stochastic_clear_rates": [
+        0.40625,
+        0.46484375,
+        0.484375
+      ],
+      "primary_stochastic_mean_clear_rate": 0.4518229166666667,
+      "secondary_greedy_clear_rates": [
+        0.10546875,
+        0.2265625,
+        0.29296875
+      ],
+      "secondary_greedy_mean_clear_rate": 0.20833333333333334,
+      "actual_env_transitions": [
+        400000,
+        400000,
+        400000
+      ],
+      "total_imitation_updates": [
+        306,
+        428,
+        96
+      ],
+      "milestone_rates_by_seed": {
+        "stochastic": [
+          {
+            "first_hit": 0.89453125,
+            "first_kill": 0.71484375,
+            "multi_kill": 0.1640625,
+            "room_clear": 0.40625,
+            "clean_clear": 0.05078125
+          },
+          {
+            "first_hit": 0.87890625,
+            "first_kill": 0.75,
+            "multi_kill": 0.1796875,
+            "room_clear": 0.46484375,
+            "clean_clear": 0.09375
+          },
+          {
+            "first_hit": 0.8828125,
+            "first_kill": 0.734375,
+            "multi_kill": 0.24609375,
+            "room_clear": 0.484375,
+            "clean_clear": 0.0703125
+          }
+        ],
+        "greedy": [
+          {
+            "first_hit": 0.5390625,
+            "first_kill": 0.453125,
+            "multi_kill": 0.03515625,
+            "room_clear": 0.10546875,
+            "clean_clear": 0.03125
+          },
+          {
+            "first_hit": 0.62109375,
+            "first_kill": 0.5390625,
+            "multi_kill": 0.09765625,
+            "room_clear": 0.2265625,
+            "clean_clear": 0.15625
+          },
+          {
+            "first_hit": 0.7109375,
+            "first_kill": 0.58203125,
+            "multi_kill": 0.1796875,
+            "room_clear": 0.29296875,
+            "clean_clear": 0.05078125
+          }
+        ]
+      },
+      "conditional_milestone_rates_by_seed": {
+        "stochastic": [
+          {
+            "first_hit": 0.89453125,
+            "first_kill": 0.71484375,
+            "multi_kill": 0.328125,
+            "room_clear": 0.40625,
+            "clean_clear": 0.05078125
+          },
+          {
+            "first_hit": 0.87890625,
+            "first_kill": 0.75,
+            "multi_kill": 0.359375,
+            "room_clear": 0.46484375,
+            "clean_clear": 0.09375
+          },
+          {
+            "first_hit": 0.8828125,
+            "first_kill": 0.734375,
+            "multi_kill": 0.4921875,
+            "room_clear": 0.484375,
+            "clean_clear": 0.0703125
+          }
+        ],
+        "greedy": [
+          {
+            "first_hit": 0.5390625,
+            "first_kill": 0.453125,
+            "multi_kill": 0.0703125,
+            "room_clear": 0.10546875,
+            "clean_clear": 0.03125
+          },
+          {
+            "first_hit": 0.62109375,
+            "first_kill": 0.5390625,
+            "multi_kill": 0.1953125,
+            "room_clear": 0.2265625,
+            "clean_clear": 0.15625
+          },
+          {
+            "first_hit": 0.7109375,
+            "first_kill": 0.58203125,
+            "multi_kill": 0.359375,
+            "room_clear": 0.29296875,
+            "clean_clear": 0.05078125
+          }
+        ]
+      }
+    },
+    "none": {
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "primary_stochastic_clear_rates": [
+        0.3671875,
+        0.44140625,
+        0.3515625
+      ],
+      "primary_stochastic_mean_clear_rate": 0.38671875,
+      "secondary_greedy_clear_rates": [
+        0.1328125,
+        0.32421875,
+        0.25390625
+      ],
+      "secondary_greedy_mean_clear_rate": 0.23697916666666666,
+      "actual_env_transitions": [
+        400000,
+        400000,
+        400000
+      ],
+      "total_imitation_updates": [
+        0,
+        0,
+        0
+      ],
+      "milestone_rates_by_seed": {
+        "stochastic": [
+          {
+            "first_hit": 0.85546875,
+            "first_kill": 0.69921875,
+            "multi_kill": 0.14453125,
+            "room_clear": 0.3671875,
+            "clean_clear": 0.07421875
+          },
+          {
+            "first_hit": 0.87890625,
+            "first_kill": 0.7265625,
+            "multi_kill": 0.19140625,
+            "room_clear": 0.44140625,
+            "clean_clear": 0.109375
+          },
+          {
+            "first_hit": 0.82421875,
+            "first_kill": 0.69921875,
+            "multi_kill": 0.13671875,
+            "room_clear": 0.3515625,
+            "clean_clear": 0.1171875
+          }
+        ],
+        "greedy": [
+          {
+            "first_hit": 0.6171875,
+            "first_kill": 0.4921875,
+            "multi_kill": 0.05078125,
+            "room_clear": 0.1328125,
+            "clean_clear": 0.03125
+          },
+          {
+            "first_hit": 0.66015625,
+            "first_kill": 0.609375,
+            "multi_kill": 0.13671875,
+            "room_clear": 0.32421875,
+            "clean_clear": 0.1796875
+          },
+          {
+            "first_hit": 0.703125,
+            "first_kill": 0.62109375,
+            "multi_kill": 0.1015625,
+            "room_clear": 0.25390625,
+            "clean_clear": 0.140625
+          }
+        ]
+      },
+      "conditional_milestone_rates_by_seed": {
+        "stochastic": [
+          {
+            "first_hit": 0.85546875,
+            "first_kill": 0.69921875,
+            "multi_kill": 0.2890625,
+            "room_clear": 0.3671875,
+            "clean_clear": 0.07421875
+          },
+          {
+            "first_hit": 0.87890625,
+            "first_kill": 0.7265625,
+            "multi_kill": 0.3828125,
+            "room_clear": 0.44140625,
+            "clean_clear": 0.109375
+          },
+          {
+            "first_hit": 0.82421875,
+            "first_kill": 0.69921875,
+            "multi_kill": 0.2734375,
+            "room_clear": 0.3515625,
+            "clean_clear": 0.1171875
+          }
+        ],
+        "greedy": [
+          {
+            "first_hit": 0.6171875,
+            "first_kill": 0.4921875,
+            "multi_kill": 0.1015625,
+            "room_clear": 0.1328125,
+            "clean_clear": 0.03125
+          },
+          {
+            "first_hit": 0.66015625,
+            "first_kill": 0.609375,
+            "multi_kill": 0.2734375,
+            "room_clear": 0.32421875,
+            "clean_clear": 0.1796875
+          },
+          {
+            "first_hit": 0.703125,
+            "first_kill": 0.62109375,
+            "multi_kill": 0.203125,
+            "room_clear": 0.25390625,
+            "clean_clear": 0.140625
+          }
+        ]
+      }
+    },
+    "self": {
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "primary_stochastic_clear_rates": [
+        0.41796875,
+        0.3984375,
+        0.3984375
+      ],
+      "primary_stochastic_mean_clear_rate": 0.4049479166666667,
+      "secondary_greedy_clear_rates": [
+        0.35546875,
+        0.26953125,
+        0.359375
+      ],
+      "secondary_greedy_mean_clear_rate": 0.328125,
+      "actual_env_transitions": [
+        400000,
+        400000,
+        400000
+      ],
+      "total_imitation_updates": [
+        1600,
+        1592,
+        1600
+      ],
+      "milestone_rates_by_seed": {
+        "stochastic": [
+          {
+            "first_hit": 0.828125,
+            "first_kill": 0.69140625,
+            "multi_kill": 0.2265625,
+            "room_clear": 0.41796875,
+            "clean_clear": 0.09765625
+          },
+          {
+            "first_hit": 0.88671875,
+            "first_kill": 0.72265625,
+            "multi_kill": 0.15625,
+            "room_clear": 0.3984375,
+            "clean_clear": 0.08203125
+          },
+          {
+            "first_hit": 0.8671875,
+            "first_kill": 0.68359375,
+            "multi_kill": 0.18359375,
+            "room_clear": 0.3984375,
+            "clean_clear": 0.11328125
+          }
+        ],
+        "greedy": [
+          {
+            "first_hit": 0.69140625,
+            "first_kill": 0.61328125,
+            "multi_kill": 0.1796875,
+            "room_clear": 0.35546875,
+            "clean_clear": 0.109375
+          },
+          {
+            "first_hit": 0.6640625,
+            "first_kill": 0.578125,
+            "multi_kill": 0.12890625,
+            "room_clear": 0.26953125,
+            "clean_clear": 0.0859375
+          },
+          {
+            "first_hit": 0.7109375,
+            "first_kill": 0.59375,
+            "multi_kill": 0.1796875,
+            "room_clear": 0.359375,
+            "clean_clear": 0.12109375
+          }
+        ]
+      },
+      "conditional_milestone_rates_by_seed": {
+        "stochastic": [
+          {
+            "first_hit": 0.828125,
+            "first_kill": 0.69140625,
+            "multi_kill": 0.453125,
+            "room_clear": 0.41796875,
+            "clean_clear": 0.09765625
+          },
+          {
+            "first_hit": 0.88671875,
+            "first_kill": 0.72265625,
+            "multi_kill": 0.3125,
+            "room_clear": 0.3984375,
+            "clean_clear": 0.08203125
+          },
+          {
+            "first_hit": 0.8671875,
+            "first_kill": 0.68359375,
+            "multi_kill": 0.3671875,
+            "room_clear": 0.3984375,
+            "clean_clear": 0.11328125
+          }
+        ],
+        "greedy": [
+          {
+            "first_hit": 0.69140625,
+            "first_kill": 0.61328125,
+            "multi_kill": 0.359375,
+            "room_clear": 0.35546875,
+            "clean_clear": 0.109375
+          },
+          {
+            "first_hit": 0.6640625,
+            "first_kill": 0.578125,
+            "multi_kill": 0.2578125,
+            "room_clear": 0.26953125,
+            "clean_clear": 0.0859375
+          },
+          {
+            "first_hit": 0.7109375,
+            "first_kill": 0.59375,
+            "multi_kill": 0.359375,
+            "room_clear": 0.359375,
+            "clean_clear": 0.12109375
+          }
+        ]
+      }
+    },
+    "trust": {
+      "seeds": [
+        0,
+        1,
+        2
+      ],
+      "primary_stochastic_clear_rates": [
+        0.5390625,
+        0.4921875,
+        0.45703125
+      ],
+      "primary_stochastic_mean_clear_rate": 0.49609375,
+      "secondary_greedy_clear_rates": [
+        0.30859375,
+        0.28125,
+        0.11328125
+      ],
+      "secondary_greedy_mean_clear_rate": 0.234375,
+      "actual_env_transitions": [
+        400000,
+        400000,
+        400000
+      ],
+      "total_imitation_updates": [
+        1192,
+        1176,
+        1160
+      ],
+      "milestone_rates_by_seed": {
+        "stochastic": [
+          {
+            "first_hit": 0.9140625,
+            "first_kill": 0.75,
+            "multi_kill": 0.28125,
+            "room_clear": 0.5390625,
+            "clean_clear": 0.10546875
+          },
+          {
+            "first_hit": 0.91796875,
+            "first_kill": 0.78125,
+            "multi_kill": 0.1875,
+            "room_clear": 0.4921875,
+            "clean_clear": 0.03515625
+          },
+          {
+            "first_hit": 0.93359375,
+            "first_kill": 0.74609375,
+            "multi_kill": 0.19921875,
+            "room_clear": 0.45703125,
+            "clean_clear": 0.0625
+          }
+        ],
+        "greedy": [
+          {
+            "first_hit": 0.69921875,
+            "first_kill": 0.63671875,
+            "multi_kill": 0.171875,
+            "room_clear": 0.30859375,
+            "clean_clear": 0.046875
+          },
+          {
+            "first_hit": 0.65234375,
+            "first_kill": 0.58203125,
+            "multi_kill": 0.140625,
+            "room_clear": 0.28125,
+            "clean_clear": 0.1484375
+          },
+          {
+            "first_hit": 0.70703125,
+            "first_kill": 0.5078125,
+            "multi_kill": 0.046875,
+            "room_clear": 0.11328125,
+            "clean_clear": 0.0234375
+          }
+        ]
+      },
+      "conditional_milestone_rates_by_seed": {
+        "stochastic": [
+          {
+            "first_hit": 0.9140625,
+            "first_kill": 0.75,
+            "multi_kill": 0.5625,
+            "room_clear": 0.5390625,
+            "clean_clear": 0.10546875
+          },
+          {
+            "first_hit": 0.91796875,
+            "first_kill": 0.78125,
+            "multi_kill": 0.375,
+            "room_clear": 0.4921875,
+            "clean_clear": 0.03515625
+          },
+          {
+            "first_hit": 0.93359375,
+            "first_kill": 0.74609375,
+            "multi_kill": 0.3984375,
+            "room_clear": 0.45703125,
+            "clean_clear": 0.0625
+          }
+        ],
+        "greedy": [
+          {
+            "first_hit": 0.69921875,
+            "first_kill": 0.63671875,
+            "multi_kill": 0.34375,
+            "room_clear": 0.30859375,
+            "clean_clear": 0.046875
+          },
+          {
+            "first_hit": 0.65234375,
+            "first_kill": 0.58203125,
+            "multi_kill": 0.28125,
+            "room_clear": 0.28125,
+            "clean_clear": 0.1484375
+          },
+          {
+            "first_hit": 0.70703125,
+            "first_kill": 0.5078125,
+            "multi_kill": 0.09375,
+            "room_clear": 0.11328125,
+            "clean_clear": 0.0234375
+          }
+        ]
+      }
+    }
+  },
+  "comparisons": {
+    "stochastic": {
+      "gate_minus_none": {
+        "matched_seeds": [
+          0,
+          1,
+          2
+        ],
+        "difference": 0.06510416666666667,
+        "low": 0.0234375,
+        "high": 0.1328125,
+        "p": 0.25
+      },
+      "gate_minus_self": {
+        "matched_seeds": [
+          0,
+          1,
+          2
+        ],
+        "difference": 0.046875,
+        "low": -0.01171875,
+        "high": 0.0859375,
+        "p": 0.5
+      },
+      "gate_minus_fixed": {
+        "matched_seeds": [
+          0,
+          1,
+          2
+        ],
+        "difference": 0.08072916666666667,
+        "low": 0.02734375,
+        "high": 0.1171875,
+        "p": 0.25
+      },
+      "gate_minus_trust": {
+        "matched_seeds": [
+          0,
+          1,
+          2
+        ],
+        "difference": -0.044270833333333336,
+        "low": -0.1328125,
+        "high": 0.02734375,
+        "p": 0.75
+      },
+      "trust_minus_none": {
+        "matched_seeds": [
+          0,
+          1,
+          2
+        ],
+        "difference": 0.109375,
+        "low": 0.05078125,
+        "high": 0.171875,
+        "p": 0.25
+      },
+      "trust_minus_self": {
+        "matched_seeds": [
+          0,
+          1,
+          2
+        ],
+        "difference": 0.09114583333333333,
+        "low": 0.05859375,
+        "high": 0.12109375,
+        "p": 0.25
+      },
+      "fixed_minus_none": {
+        "matched_seeds": [
+          0,
+          1,
+          2
+        ],
+        "difference": -0.015625,
+        "low": -0.07421875,
+        "high": 0.015625,
+        "p": 1.0
+      },
+      "fixed_minus_self": {
+        "matched_seeds": [
+          0,
+          1,
+          2
+        ],
+        "difference": -0.033854166666666664,
+        "low": -0.0390625,
+        "high": -0.03125,
+        "p": 0.25
+      },
+      "self_minus_none": {
+        "matched_seeds": [
+          0,
+          1,
+          2
+        ],
+        "difference": 0.018229166666666668,
+        "low": -0.04296875,
+        "high": 0.05078125,
+        "p": 0.5
+      }
+    },
+    "greedy": {
+      "gate_minus_none": {
+        "matched_seeds": [
+          0,
+          1,
+          2
+        ],
+        "difference": -0.028645833333333332,
+        "low": -0.09765625,
+        "high": 0.0390625,
+        "p": 0.75
+      },
+      "gate_minus_self": {
+        "matched_seeds": [
+          0,
+          1,
+          2
+        ],
+        "difference": -0.11979166666666667,
+        "low": -0.25,
+        "high": -0.04296875,
+        "p": 0.25
+      },
+      "gate_minus_fixed": {
+        "matched_seeds": [
+          0,
+          1,
+          2
+        ],
+        "difference": 0.0234375,
+        "low": -0.09375,
+        "high": 0.08984375,
+        "p": 1.0
+      },
+      "gate_minus_trust": {
+        "matched_seeds": [
+          0,
+          1,
+          2
+        ],
+        "difference": -0.026041666666666668,
+        "low": -0.203125,
+        "high": 0.1796875,
+        "p": 0.75
+      },
+      "trust_minus_none": {
+        "matched_seeds": [
+          0,
+          1,
+          2
+        ],
+        "difference": -0.0026041666666666665,
+        "low": -0.140625,
+        "high": 0.17578125,
+        "p": 1.0
+      },
+      "trust_minus_self": {
+        "matched_seeds": [
+          0,
+          1,
+          2
+        ],
+        "difference": -0.09375,
+        "low": -0.24609375,
+        "high": 0.01171875,
+        "p": 0.5
+      },
+      "fixed_minus_none": {
+        "matched_seeds": [
+          0,
+          1,
+          2
+        ],
+        "difference": -0.052083333333333336,
+        "low": -0.171875,
+        "high": 0.06640625,
+        "p": 0.75
+      },
+      "fixed_minus_self": {
+        "matched_seeds": [
+          0,
+          1,
+          2
+        ],
+        "difference": -0.14322916666666666,
+        "low": -0.15625,
+        "high": -0.1171875,
+        "p": 0.25
+      },
+      "self_minus_none": {
+        "matched_seeds": [
+          0,
+          1,
+          2
+        ],
+        "difference": 0.09114583333333333,
+        "low": -0.0546875,
+        "high": 0.22265625,
+        "p": 0.5
+      }
+    }
+  },
+  "protocol_sha256": "36f62baf08b3e9d49636a293e1e425faa5ae7f794b7b339cfe28372f226d89fa",
+  "split": "dev",
+  "study_design": "full"
+}
