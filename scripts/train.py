@@ -88,10 +88,11 @@ def image_shape(encoder: str, env: SocialEnvWrapper):
 
 
 def make_agent(name: str, obs_space=None, act_space=None, distributed: bool = False, obs_dim: int | None = None, agent_cfg=None,
-               image_shape=None):
+               image_shape=None, buffer_capacity: int | None = None):
     name = name.lower()
     if name == "ppo":
         from agents.ppo import PPOAgent, PPOConfig
+        capacity = PPOConfig.buffer_capacity if buffer_capacity is None else max(PPOConfig.buffer_capacity, int(buffer_capacity))
         config = None
         if agent_cfg is not None:
             config = PPOConfig(
@@ -107,7 +108,10 @@ def make_agent(name: str, obs_space=None, act_space=None, distributed: bool = Fa
                 bc_lr=agent_cfg.get("bc_lr", PPOConfig.bc_lr),
                 image_shape=image_shape,
                 defer_values=True,
+                buffer_capacity=capacity,
             )
+        elif buffer_capacity is not None:
+            config = PPOConfig(buffer_capacity=capacity)
         # Do NOT wrap in DDP. DDP registers hooks directly on parameter tensors,
         # so any backward (including BC on model.module) fires the allreduce hooks.
         # After zero_grad(set_to_none=True) the deferred/pending allreduce sees
@@ -184,6 +188,7 @@ def main(cfg: DictConfig) -> None:
             obs_dim=getattr(env, "obs_dim", None),
             agent_cfg=cfg.get("agent", None),
             image_shape=image_shape(cfg.agent.get("encoder", "auto"), env),
+            buffer_capacity=cfg.run.horizon,
         )
         for aid in mediator.agent_ids
     }
