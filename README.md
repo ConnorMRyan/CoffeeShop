@@ -90,7 +90,7 @@ uv run python scripts/evaluate.py env=crafter run_id=my_run eval.episodes=20
 | `conf/` | Settings |
 | `tests/` | Unit, property-based and training script tests |
 
-To add an environment, subclass `SocialEnvWrapper` in `envs/base.py` and add it to `make_env` in `scripts/train.py`. Observations, actions and rewards are dictionaries keyed by agent.
+To add an environment, subclass `SocialEnvWrapper` in `envs/base.py` and add it to `make_env` in `utils/factory.py`. Observations, actions and rewards are dictionaries keyed by agent.
 
 ## Not finished
 

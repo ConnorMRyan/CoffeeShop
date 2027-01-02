@@ -17,7 +17,7 @@ Data flow: `Env → Mediator → SocialActors (act) → ExperienceBuffer → Med
 
 - **Multi-agent dicts**: All env/agent interactions use `{agent_id: value}` dicts. Example: `actions = {"agent_0": "interact", "agent_1": "up"}`. Agent IDs must be consistent across all components.
 - **Lazy imports**: Optional deps (e.g., `overcooked-ai`) are imported only when needed. Raise `ImportError` with an install hint if missing.
-- **Stub agents**: `PPOAgent.act()` returns `{aid: None}` by default. Implement with real models/optimizers before running non-smoke experiments.
+- **Real PPO policies**: `PPOAgent` implements `ActorCritic` (MLP or `ImageNet` CNN), `RolloutBuffer`, clipped surrogate updates, and openness-gated behavioral cloning in `agents/ppo.py`.
 - **Config loading**: Hydra manages all configuration (`conf/` directory). OmegaConf is the config backend. Override via CLI: `python scripts/train.py env=overcooked agent=ppo`.
 - **Logging**: Hydra writes logs to its output directory. Metrics are exported to Parquet via `Polars`.
 - **MARL tensors**: Use `tensordict` for rollout data and `einops` for dimension manipulation throughout.
@@ -43,7 +43,7 @@ If modifying `core_marl/`, be aware of these mechanisms:
 python scripts/train.py env=overcooked agent=ppo run.steps=1000
 
 # Distributed (Linux/macOS only)
-torchrun --nproc_per_node=2 scripts/train.py env=overcooked agent=ppo run.steps=1000
+torchrun --standalone --nproc_per_node=2 scripts/train.py env=overcooked agent=ppo run.steps=1000
 ```
 
 ### Evaluation

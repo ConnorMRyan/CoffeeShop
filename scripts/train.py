@@ -55,31 +55,9 @@ def setup_distributed(backend: str = "gloo") -> tuple[int, int]:
         return 0, 1
 
 def make_env(name: str, params: Dict[str, Any], seed: Optional[int] = None) -> SocialEnvWrapper:
-    name = name.lower()
-    if name == "overcooked":
-        from envs.overcooked.wrapper import OvercookedSocialWrapper
-        env = OvercookedSocialWrapper(**params)
-    elif name == "crafter":
-        from envs.crafter.wrapper import CrafterWrapper
-        env = CrafterWrapper(**params)
-    elif name == "nethack":
-        from envs.nethack.wrapper import NLESocialWrapper
-        env = NLESocialWrapper(**params)
-    elif name == "aisaac":
-        from envs.aisaac.wrapper import AIsaacWrapper
-        env = AIsaacWrapper(**params)
-    elif name == "isaac_rl":
-        from envs.isaac_rl.wrapper import IsaacRLWrapper
-        env = IsaacRLWrapper(**params)
-    elif name == "needle":
-        from envs.needle.wrapper import NeedleWrapper
-        env = NeedleWrapper(**params)
-    else:
-        raise ValueError(f"Unknown env name: {name}")
-    
-    if seed is not None:
-        env.reset(seed=seed)
-    return env
+    from utils.factory import make_env as _factory_make_env
+
+    return _factory_make_env(name, params, seed=seed)
 
 
 def image_shape(encoder: str, env: SocialEnvWrapper):
