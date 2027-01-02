@@ -29,7 +29,7 @@ jobs:
         group: ${{ fromJSON(inputs.groups) }}
         seed: ${{ fromJSON(inputs.seeds) }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
         with: { python-version: "3.12" }
       - run: uv sync --extra crafter --locked
@@ -54,7 +54,7 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
         with: { python-version: "3.12" }
       - uses: actions/download-artifact@v4
