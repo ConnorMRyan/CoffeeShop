@@ -19,19 +19,25 @@ Usage:
     python experiments/isaac_sharing.py plan --out results/isaac_sharing_protocol.json
 
     # Train one (arm, seed) run:
-    python experiments/isaac_sharing.py train --arm gate --seed 0 --steps 100000
+    python experiments/isaac_sharing.py train --protocol results/isaac_sharing_protocol.json --arm gate --seed 0
 
     # Evaluate a trained run on held-out dev (primary=stochastic, secondary=greedy):
-    python experiments/isaac_sharing.py evaluate --run-dir checkpoints/isaac-ranged-gate-s0
+    python experiments/isaac_sharing.py evaluate --protocol results/isaac_sharing_protocol.json \
+        --run-dir checkpoints/isaac-ranged-gate-s0 --arm gate --seed 0 --out results/gate-s0.json
 
     # Aggregate matched-seed results and budget/imitation audit:
-    python experiments/isaac_sharing.py report checkpoints --out results/isaac_sharing.json
+    python experiments/isaac_sharing.py report --protocol results/isaac_sharing_protocol.json \
+        results/*-s?.json --out results/isaac_sharing.json
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
+import importlib.metadata
+import importlib.util
 import itertools
 import json
+import math
 import os
 import subprocess
 import sys
@@ -44,9 +50,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from utils.episodes import read_episodes  # noqa: E402
 
-SCHEMA = "coffeeshop-isaac-sharing-v1"
+SCHEMA = "coffeeshop-isaac-sharing-v2"
 DEFAULT_OPENNESS = 0.2
 DEFAULT_IMITATION_STEPS = 8
 
@@ -127,9 +132,24 @@ def build_protocol(
     include_self_control: bool = True,
 ) -> Dict[str, Any]:
     selected_arms = [a for a in arms if include_self_control or a != "self"]
+    if mode not in ("ranged", "aim") or not selected_arms or not seeds:
+        raise ValueError("Study requires a single-room ranged/aim bank and nonempty arms/seeds")
+    if len(set(selected_arms)) != len(selected_arms) or len(set(seeds)) != len(seeds):
+        raise ValueError("Duplicate arms/seeds")
+    if min(steps_per_agent, n_agents, horizon, hidden_size, meeting_interval,
+           max_steps, eval_episodes) < 1 or imitation_steps < 0:
+        raise ValueError("Invalid study budget")
+    full = (mode == "ranged" and tuple(selected_arms) == tuple(ARMS) and tuple(seeds) == (0, 1, 2)
+            and steps_per_agent == 100_000 and n_agents == 4 and horizon == 1024
+            and hidden_size == 128 and meeting_interval == 2000
+            and imitation_steps == DEFAULT_IMITATION_STEPS and max_steps == 512
+            and not allow_bombs and eval_episodes == 64)
     return {
         "schema": SCHEMA,
-        "status": "draft_unfrozen",
+        "status": "frozen",
+        "study_design": "full" if full else "development_only",
+        "config_hashes": config_hashes(),
+        "runtime_fingerprint": runtime_fingerprint(),
         "environment": {
             "name": "isaac_rl",
             "mode": mode,
@@ -140,10 +160,14 @@ def build_protocol(
             "allow_bombs": bool(allow_bombs),
             "max_steps": int(max_steps),
             "shared_reward": False,
+            "batched": True,
         },
         "budget": {
             "steps_per_agent": int(steps_per_agent),
             "total_population_transitions": int(steps_per_agent) * int(n_agents),
+            "total_study_transitions": int(steps_per_agent) * int(n_agents) * len(selected_arms) * len(seeds),
+            "checkpoint_interval": min(25_000, int(steps_per_agent)),
+            "untrained_tail_steps_per_agent": int(steps_per_agent) % int(horizon),
             "horizon": int(horizon),
             "meeting_interval": int(meeting_interval),
             "meeting_interval_warmup": 0,
@@ -162,6 +186,7 @@ def build_protocol(
             "primary": "stochastic",
             "secondary": "greedy",
             "episodes_per_agent": int(eval_episodes),
+            "seed": 0,
             "total_eval_episodes_per_mode": int(eval_episodes) * int(n_agents),
         },
     }
@@ -197,6 +222,11 @@ def build_train_command(
         f"env.n_agents={int(n_agents)}",
         f"env.allow_bombs={'true' if allow_bombs else 'false'}",
         f"env.max_steps={int(max_steps)}",
+        "++env.batched=true",
+        "++env.shared_reward=false",
+        "dist=false",
+        "gcs.bucket=null",
+        "run.resume_checkpoint=null",
         f"agent.hidden={int(hidden_size)}",
         f"mediator.critic_hidden={int(hidden_size)}",
         f"run.steps={int(steps_per_agent)}",
@@ -214,58 +244,193 @@ def build_train_command(
     return cmd
 
 
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with Path(path).open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def config_hashes() -> Dict[str, str]:
+    return {p.relative_to(ROOT).as_posix(): sha256(p) for p in sorted((ROOT / "conf").rglob("*.yaml"))}
+
+
+def runtime_fingerprint() -> dict:
+    # Configuration alone cannot pin a different simulator, dependency set or
+    # learner implementation. Hash actual Python code and record versions.
+    roots = ("agents", "models", "core_marl", "envs", "utils", "scripts")
+    paths = [p for name in roots for p in (ROOT / name).rglob("*.py")]
+    paths.extend((ROOT / "experiments" / "isaac_sharing.py", ROOT / "pyproject.toml"))
+    local = {p.relative_to(ROOT).as_posix(): sha256(p) for p in sorted(paths) if p.is_file()}
+    spec = importlib.util.find_spec("isaac_rl")
+    isaac = None
+    if spec is not None and spec.submodule_search_locations:
+        root = Path(next(iter(spec.submodule_search_locations)))
+        hashes = {p.relative_to(root).as_posix(): sha256(p) for p in sorted(root.rglob("*.py"))}
+        commit = None
+        if (root.parent / ".git").exists():
+            try:
+                commit = subprocess.check_output(
+                    ["git", "-C", str(root.parent), "rev-parse", "HEAD"], text=True).strip()
+            except (OSError, subprocess.CalledProcessError):
+                pass
+        isaac = {"source_sha256": hashes, "git_commit": commit}
+    versions = {}
+    for name in ("coffeeshop-marl", "isaac-reference-rl", "torch", "jax", "jaxlib",
+                 "numpy", "hydra-core", "omegaconf", "tensordict", "gymnasium", "polars", "einops"):
+        try:
+            versions[name] = importlib.metadata.version(name)
+        except importlib.metadata.PackageNotFoundError:
+            versions[name] = None
+    return {"coffeeshop_source_sha256": local, "isaac": isaac, "dependencies": versions,
+            "python": sys.version.split()[0]}
+
+
+def read_json(path: Path) -> dict:
+    value = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(value, dict):
+        raise ValueError(f"Expected object: {path}")
+    return value
+
+
+def write_new(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8") as f:
+        json.dump(value, f, indent=2, allow_nan=False)
+        f.write("\n")
+
+
+def load_protocol(path: Path) -> tuple[dict, str]:
+    proto = read_json(path)
+    if proto.get("schema") != SCHEMA or proto.get("status") != "frozen":
+        raise ValueError("Frozen protocol required")
+    e, b, m, v = (proto[k] for k in ("environment", "budget", "model", "evaluation"))
+    expected = build_protocol(mode=e["mode"], arms=list(proto["arms"]), seeds=proto["seeds"],
+                              steps_per_agent=b["steps_per_agent"], n_agents=e["n_agents"],
+                              horizon=b["horizon"], hidden_size=m["agent_hidden"],
+                              meeting_interval=b["meeting_interval"],
+                              imitation_steps=b["imitation_steps_per_meeting"],
+                              max_steps=e["max_steps"], allow_bombs=e["allow_bombs"],
+                              eval_episodes=v["episodes_per_agent"])
+    if proto != expected:
+        raise ValueError("Protocol does not match frozen config/arms/budget; do not modify or switch source")
+    return proto, sha256(path)
+
+
+def require_arm_seed(proto: dict, arm: str, seed: int) -> None:
+    if arm not in proto["arms"] or seed not in proto["seeds"]:
+        raise ValueError("Arm/seed not in frozen protocol")
+
+
+def protocol_command(proto: dict, digest: str, arm: str, seed: int) -> list[str]:
+    require_arm_seed(proto, arm, seed)
+    e, b, m = (proto[k] for k in ("environment", "budget", "model"))
+    cmd = build_train_command(arm=arm, seed=seed, steps_per_agent=b["steps_per_agent"],
+                              mode=e["mode"], n_agents=e["n_agents"], horizon=b["horizon"],
+                              hidden_size=m["agent_hidden"], meeting_interval=b["meeting_interval"],
+                              imitation_steps=b["imitation_steps_per_meeting"],
+                              checkpoint_interval=b["checkpoint_interval"], max_steps=e["max_steps"],
+                              allow_bombs=e["allow_bombs"])
+    return [*cmd, "++run.study_audit=true", f"++run.study_protocol_sha={digest}",
+            f"++run.study_arm={arm}"]
+
+
+def expected_config(proto: dict, digest: str, arm: str, seed: int) -> dict:
+    # Use the actual Hydra composition semantics (including numeric types,
+    # defaults and group overrides), independently of the training process.
+    from hydra import compose, initialize_config_dir
+    from omegaconf import OmegaConf
+    overrides = protocol_command(proto, digest, arm, seed)[2:]
+    with initialize_config_dir(version_base=None, config_dir=str((ROOT / "conf").resolve())):
+        config = compose(config_name="config", overrides=overrides)
+    return OmegaConf.to_container(config, resolve=True)
+
+
+def _check_config(cfg: dict, proto: dict, digest: str, arm: str, seed: int) -> None:
+    expected = expected_config(proto, digest, arm, seed)
+    if cfg != expected:
+        different = sorted(k for k in set(cfg) | set(expected) if cfg.get(k) != expected.get(k))
+        raise ValueError(f"Resolved config mismatch: {different}")
+
+
 def audit_training_budget(
-    *,
-    run_dir: Path,
-    n_agents: int,
-    metrics_parquet: Path | None = None,
-    expected_steps_per_agent: int | None = None,
+    *, run_dir: Path, n_agents: int, metrics_parquet: Path | None = None,
+    expected_steps_per_agent: int | None = None, proto: dict | None = None,
+    digest: str | None = None, arm: str | None = None, seed: int | None = None,
 ) -> Dict[str, Any]:
-    """Record actual environment transitions and imitation updates for a completed run."""
-    import torch
-
-    ckpts = sorted(run_dir.glob("checkpoint_*.pt"), key=lambda p: int(p.stem.split("_")[-1]))
-    final_step = 0
-    if ckpts:
-        ckpt = torch.load(ckpts[-1], map_location="cpu", weights_only=False)
-        final_step = int(ckpt.get("step", 0))
-
-    episodes = read_episodes(run_dir / "episodes.jsonl")
-    per_agent_completed_steps: Dict[str, int] = {f"agent_{i}": 0 for i in range(n_agents)}
-    per_agent_episodes: Dict[str, int] = {f"agent_{i}": 0 for i in range(n_agents)}
-    for row in episodes:
-        aid = row["agent"]
-        per_agent_completed_steps[aid] = per_agent_completed_steps.get(aid, 0) + int(row["length"])
-        per_agent_episodes[aid] = per_agent_episodes.get(aid, 0) + 1
-
-    imitation_updates_per_agent: Dict[str, int] = {f"agent_{i}": 0 for i in range(n_agents)}
-    meetings_recorded = 0
-    parquet_path = metrics_parquet or (run_dir / "metrics_rank0.parquet")
-    if parquet_path.is_file():
-        import polars as pl
-
-        df = pl.read_parquet(parquet_path)
-        if "gossip_factor" in df.columns:
-            meetings_recorded = int(df["gossip_factor"].drop_nulls().drop_nans().len())
-        for col in df.columns:
-            if col.endswith("_bc_loss"):
-                aid = col.removesuffix("_bc_loss")
-                imitation_updates_per_agent[aid] = int(df[col].drop_nulls().drop_nans().len())
-
-    actual_total_transitions = final_step * int(n_agents)
+    """Require completed wrapper/optimizer instrumentation; never infer from checkpoints."""
+    if metrics_parquet is not None:
+        raise ValueError("Parquet is not authoritative for study BC updates")
+    artifact_path = run_dir / "study_audit.json"
+    if not artifact_path.is_file():
+        raise ValueError("Verified complete training audit missing")
+    a = read_json(artifact_path)
+    if a.get("schema") != "coffeeshop-study-training-v1" or a.get("complete") is not True:
+        raise ValueError("Incomplete training audit")
+    if a.get("actual_batched") is not True or a.get("actual_shared_reward") is not False:
+        raise ValueError("Actual environment mode does not match study")
+    if expected_steps_per_agent is None:
+        raise ValueError("Frozen step budget required")
+    ids = {f"agent_{i}" for i in range(n_agents)}
+    expected = dict.fromkeys(ids, expected_steps_per_agent)
+    budget = a["wrapper_budget"]
+    if budget["agent_env_steps"] != expected or budget["total_env_steps"] != sum(expected.values()):
+        raise ValueError("Actual wrapper counters differ from expected budget")
+    updates, zero = a["imitation_updates_by_agent"], a["zero_lr_imitation_updates_by_agent"]
+    if any(set(x) != ids or any(type(v) is not int or v < 0 for v in x.values()) for x in (updates, zero)):
+        raise ValueError("Invalid imitation counters")
+    checkpoint = run_dir / f"checkpoint_{expected_steps_per_agent}.pt"
+    if a["checkpoint"] != checkpoint.name or not checkpoint.is_file() or a["checkpoint_sha256"] != sha256(checkpoint):
+        raise ValueError("Verified final checkpoint missing or changed")
+    if proto is not None:
+        require_arm_seed(proto, arm, seed)
+        if (a["protocol_sha256"], a["arm"], a["seed"]) != (digest, arm, seed):
+            raise ValueError("Training identity does not match protocol")
+        if budget["mode"] != proto["environment"]["mode"] or budget["split"] != "train":
+            raise ValueError("Actual wrapper task mismatch")
+        _check_config(a["config"], proto, digest, arm, seed)
+        if a.get("runtime_fingerprint") != proto["runtime_fingerprint"]:
+            raise ValueError("Actual training runtime/source fingerprint differs from frozen protocol")
+        b = proto["budget"]
+        if a["meetings"] != b["steps_per_agent"] // b["meeting_interval"]:
+            raise ValueError("Meeting count mismatch")
+        cap = b["max_possible_imitation_updates_per_agent"] if arm != "none" else 0
+        if any(updates[k] + zero[k] > cap for k in ids):
+            raise ValueError("Imitation budget exceeded")
     return {
-        "final_world_step": final_step,
-        "n_agents": int(n_agents),
-        "actual_env_transitions": actual_total_transitions,
-        "expected_env_transitions": (
-            int(expected_steps_per_agent) * int(n_agents) if expected_steps_per_agent is not None else None
-        ),
-        "completed_episode_steps_by_agent": per_agent_completed_steps,
-        "completed_episodes_by_agent": per_agent_episodes,
-        "meetings_recorded": meetings_recorded,
-        "imitation_updates_by_agent": imitation_updates_per_agent,
-        "total_imitation_updates": int(sum(imitation_updates_per_agent.values())),
+        "final_world_step": expected_steps_per_agent, "n_agents": n_agents,
+        "actual_env_transitions": budget["total_env_steps"],
+        "expected_env_transitions": sum(expected.values()),
+        "agent_env_steps": budget["agent_env_steps"],
+        "completed_episodes_by_agent": budget["episodes_completed"],
+        "meetings_recorded": a["meetings"],
+        "imitation_updates_by_agent": updates,
+        "zero_lr_imitation_updates_by_agent": zero,
+        "total_imitation_updates": sum(updates.values()),
+        "checkpoint_sha256": a["checkpoint_sha256"],
+        "training_audit_sha256": sha256(artifact_path),
     }
+
+
+def episode_opportunity(info):
+    if "initial_enemies" not in info or "opportunities" not in info:
+        raise ValueError("Missing single-room opportunity metadata")
+    count = info["initial_enemies"]
+    if type(count) is not int or count < 0:
+        raise ValueError("Invalid initial enemy count")
+    eligible = frozenset(info["opportunities"])
+    expected = set(MILESTONES) if count >= 2 else (set(MILESTONES) - {"multi_kill"} if count else set())
+    if eligible != expected:
+        raise ValueError("Invalid opportunity metadata")
+    return count, eligible
+
+
+def milestone_rates(hits, opportunities, episodes):
+    if any(not 0 <= hits[m] <= opportunities[m] <= episodes for m in MILESTONES):
+        raise ValueError("Invalid milestone denominators")
+    return ({m: hits[m] / episodes for m in MILESTONES},
+            {m: hits[m] / opportunities[m] if opportunities[m] else None for m in MILESTONES})
 
 
 def _evaluate_mode(
@@ -285,7 +450,8 @@ def _evaluate_mode(
     env = env_factory()
     per_agent: Dict[str, Dict[str, Any]] = {}
     try:
-        for idx, (aid, saved) in enumerate(ckpt["agents"].items()):
+        for idx, aid in enumerate(sorted(ckpt["agents"])):
+            saved = ckpt["agents"][aid]
             agent = PPOAgent(
                 env.obs_space,
                 env.act_space,
@@ -303,16 +469,24 @@ def _evaluate_mode(
             dmgs: List[float] = []
             lens: List[int] = []
             milestone_hits: Dict[str, int] = {m: 0 for m in MILESTONES}
+            opportunities = dict.fromkeys(MILESTONES, 0)
+            initial_enemies = []
 
             for ep in range(episodes_per_agent):
                 ep_ret = ep_kills = ep_dmg = 0.0
                 ep_len = 0
                 ep_won = False
                 ep_unlocked: set[str] = set()
+                eligible = None
+                count = None
                 while True:
                     action = agent.act({target_aid: obs[target_aid]}, deterministic=deterministic)[target_aid]["action"]
                     obs, rew, term, trunc, info = env.step({target_aid: action})
                     a_info = info[target_aid]
+                    current_count, current_eligible = episode_opportunity(a_info)
+                    if eligible is not None and (eligible != current_eligible or count != current_count):
+                        raise ValueError("Opportunity changed within episode")
+                    eligible, count = current_eligible, current_count
                     ep_ret += float(rew[target_aid])
                     ep_kills += float(a_info.get("kills", 0.0))
                     ep_dmg += float(a_info.get("damage_taken", 0.0))
@@ -329,10 +503,14 @@ def _evaluate_mode(
                 kills_list.append(ep_kills)
                 dmgs.append(ep_dmg)
                 lens.append(ep_len)
+                initial_enemies.append(count)
                 for m in MILESTONES:
-                    if m in ep_unlocked:
-                        milestone_hits[m] += 1
+                    if m in ep_unlocked and m not in eligible:
+                        raise ValueError("Milestone unlocked without opportunity")
+                    opportunities[m] += int(m in eligible)
+                    milestone_hits[m] += int(m in ep_unlocked)
 
+            raw_rates, conditional_rates = milestone_rates(milestone_hits, opportunities, episodes_per_agent)
             per_agent[aid] = {
                 "episodes": int(episodes_per_agent),
                 "clears": int(sum(wins)),
@@ -341,7 +519,10 @@ def _evaluate_mode(
                 "mean_kills": float(np.mean(kills_list)),
                 "mean_damage_taken": float(np.mean(dmgs)),
                 "mean_length": float(np.mean(lens)),
-                "milestone_rates": {m: milestone_hits[m] / episodes_per_agent for m in MILESTONES},
+                "milestone_rates": raw_rates,
+                "milestone_hits": milestone_hits, "opportunity_counts": opportunities,
+                "conditional_milestone_rates": conditional_rates,
+                "initial_enemy_counts": initial_enemies,
             }
     finally:
         env.close()
@@ -357,6 +538,12 @@ def _evaluate_mode(
         "milestone_rates": {
             m: float(np.mean([v["milestone_rates"][m] for v in values])) for m in MILESTONES
         },
+        "conditional_milestone_rates": {
+            m: (sum(v["milestone_hits"][m] for v in values) / sum(v["opportunity_counts"][m] for v in values)
+                if sum(v["opportunity_counts"][m] for v in values) else None) for m in MILESTONES
+        },
+        "opportunity_counts": {m: sum(v["opportunity_counts"][m] for v in values) for m in MILESTONES},
+        "milestone_hits": {m: sum(v["milestone_hits"][m] for v in values) for m in MILESTONES},
         "per_agent": per_agent,
     }
 
@@ -393,6 +580,10 @@ def evaluate_checkpoint(
     return {
         "schema": SCHEMA,
         "checkpoint": str(ckpt_path),
+        "checkpoint_sha256": sha256(ckpt_path),
+        "eval_seed": eval_seed,
+        "episodes_per_agent": episodes_per_agent,
+        "hidden_size": hidden_size,
         "step": int(ckpt.get("step", 0)),
         "split": split,
         "primary_mode": "stochastic",
@@ -428,7 +619,10 @@ def aggregate_study(records: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     """Aggregate evaluated arm/seed records into matched-seed comparisons and budget summaries."""
     by_arm: Dict[str, Dict[int, Mapping[str, Any]]] = {}
     for rec in records:
-        by_arm.setdefault(str(rec["arm"]), {})[int(rec["seed"])] = rec
+        arm, seed = str(rec["arm"]), int(rec["seed"])
+        if seed in by_arm.get(arm, {}):
+            raise ValueError("Duplicate arm/seed result")
+        by_arm.setdefault(arm, {})[seed] = rec
 
     summary: Dict[str, Any] = {"schema": SCHEMA, "arms": {}, "comparisons": {"stochastic": {}, "greedy": {}}}
     for arm, seed_map in sorted(by_arm.items()):
@@ -445,6 +639,14 @@ def aggregate_study(records: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
             ),
             "actual_env_transitions": [seed_map[s]["budget"]["actual_env_transitions"] for s in seeds],
             "total_imitation_updates": [seed_map[s]["budget"]["total_imitation_updates"] for s in seeds],
+            "milestone_rates_by_seed": {
+                mode: [seed_map[s]["evaluation"][mode].get("milestone_rates") for s in seeds]
+                for mode in ("stochastic", "greedy")
+            },
+            "conditional_milestone_rates_by_seed": {
+                mode: [seed_map[s]["evaluation"][mode].get("conditional_milestone_rates") for s in seeds]
+                for mode in ("stochastic", "greedy")
+            },
         }
 
     for mode_key in ("stochastic", "greedy"):
@@ -463,6 +665,85 @@ def aggregate_study(records: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
     return summary
 
 
+def audit_for(run_dir, proto, digest, arm, seed):
+    return audit_training_budget(run_dir=run_dir, n_agents=proto["environment"]["n_agents"],
+                                 expected_steps_per_agent=proto["budget"]["steps_per_agent"],
+                                 proto=proto, digest=digest, arm=arm, seed=seed)
+
+
+def validate_record(rec, proto, digest):
+    if rec["schema"] != SCHEMA or rec["protocol_sha256"] != digest or rec["mode"] != proto["environment"]["mode"]:
+        raise ValueError("Evaluation record identity mismatch")
+    arm, seed = rec["arm"], rec["seed"]
+    require_arm_seed(proto, arm, seed)
+    if rec["budget"] != audit_for(Path(rec["run_dir"]), proto, digest, arm, seed):
+        raise ValueError("Evaluation budget no longer matches training audit")
+    evaluation = rec["evaluation"]
+    if (evaluation["step"] != proto["budget"]["steps_per_agent"] or
+            evaluation["split"] not in ("dev", "test") or
+            evaluation["primary_mode"] != "stochastic" or evaluation["secondary_mode"] != "greedy"):
+        raise ValueError("Evaluation protocol mismatch")
+    n = proto["evaluation"]["episodes_per_agent"]
+    if (evaluation["eval_seed"] != proto["evaluation"]["seed"] or
+            evaluation["episodes_per_agent"] != n or
+            evaluation["hidden_size"] != proto["model"]["agent_hidden"] or
+            evaluation["checkpoint_sha256"] != rec["budget"]["checkpoint_sha256"]):
+        raise ValueError("Evaluation config/checkpoint mismatch")
+    ids = {f"agent_{i}" for i in range(proto["environment"]["n_agents"])}
+    for mode, deterministic in (("stochastic", False), ("greedy", True)):
+        result = evaluation[mode]
+        if result["deterministic"] is not deterministic or set(result["per_agent"]) != ids:
+            raise ValueError("Incomplete evaluation")
+        for agent in result["per_agent"].values():
+            if agent["episodes"] != n or len(agent["initial_enemy_counts"]) != n:
+                raise ValueError("Wrong evaluation episode budget")
+            raw, conditional = milestone_rates(agent["milestone_hits"], agent["opportunity_counts"], n)
+            expected_multi = sum(type(c) is int and c >= 2 for c in agent["initial_enemy_counts"])
+            expected_one = sum(type(c) is int and c >= 1 for c in agent["initial_enemy_counts"])
+            if (any(type(c) is not int or c < 0 for c in agent["initial_enemy_counts"]) or
+                    agent["opportunity_counts"] != {k: expected_multi if k == "multi_kill" else expected_one for k in MILESTONES} or
+                    raw != agent["milestone_rates"] or conditional != agent["conditional_milestone_rates"]):
+                raise ValueError("Evaluation opportunity metrics mismatch")
+            if not 0 <= agent["clears"] <= n or agent["clear_rate"] != agent["clears"] / n:
+                raise ValueError("Invalid clear counts")
+        rows = list(result["per_agent"].values())
+        if not math.isclose(result["mean_clear_rate"], sum(x["clear_rate"] for x in rows) / len(rows),
+                            abs_tol=1e-12):
+            raise ValueError("Population clear rate disagrees with raw counts")
+        hits = {k: sum(x["milestone_hits"][k] for x in rows) for k in MILESTONES}
+        opp = {k: sum(x["opportunity_counts"][k] for x in rows) for k in MILESTONES}
+        raw, conditional = milestone_rates(hits, opp, n * len(rows))
+        if (result["milestone_hits"] != hits or result["opportunity_counts"] != opp or
+                result["conditional_milestone_rates"] != conditional or
+                any(not math.isclose(result["milestone_rates"][k], raw[k], abs_tol=1e-12)
+                    for k in MILESTONES)):
+            raise ValueError("Population milestone rates disagree with raw counts")
+
+
+def validate_records(records, proto, digest):
+    expected = {(a, s) for a in proto["arms"] for s in proto["seeds"]}
+    actual = [(r["arm"], r["seed"]) for r in records]
+    if len(actual) != len(set(actual)) or set(actual) != expected:
+        raise ValueError("Study report requires all frozen arm/seed records exactly once")
+    if len({r["evaluation"]["split"] for r in records}) != 1:
+        raise ValueError("Cannot mix evaluation splits")
+    for rec in records:
+        validate_record(rec, proto, digest)
+        canonical = Path(rec["run_dir"]) / f"study_eval_{rec['evaluation']['split']}.json"
+        if read_json(canonical) != rec:
+            raise ValueError("Evaluation record differs from frozen run artifact")
+
+
+def validate_all_dev(parent, proto, digest):
+    if proto["study_design"] != "full":
+        raise ValueError("Development-only protocol cannot unlock test")
+    records = [read_json(parent / run_id_for(proto["environment"]["mode"], a, s) / "study_eval_dev.json")
+               for a in proto["arms"] for s in proto["seeds"]]
+    validate_records(records, proto, digest)
+    if any(r["evaluation"]["split"] != "dev" for r in records):
+        raise ValueError("Complete dev set required to unlock test")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -477,34 +758,39 @@ def build_parser() -> argparse.ArgumentParser:
     plan.add_argument("--hidden", type=int, default=128)
     plan.add_argument("--meeting-interval", type=int, default=2000)
     plan.add_argument("--eval-episodes", type=int, default=64)
-    plan.add_argument("--out", type=Path, default=None)
+    plan.add_argument("--max-steps", type=int, default=512)
+    plan.add_argument("--imitation-steps", type=int, default=DEFAULT_IMITATION_STEPS)
+    plan.add_argument("--out", type=Path, default=Path("results/isaac_sharing_protocol.json"))
 
     train = sub.add_parser("train", help="Launch one matched-seed (arm, seed) training run.")
+    train.add_argument("--protocol", type=Path, required=True)
     train.add_argument("--arm", choices=list(ARMS), required=True)
     train.add_argument("--seed", type=int, required=True)
-    train.add_argument("--mode", default="ranged")
-    train.add_argument("--steps", type=int, default=100_000)
-    train.add_argument("--n-agents", type=int, default=4)
-    train.add_argument("--horizon", type=int, default=1024)
-    train.add_argument("--hidden", type=int, default=128)
-    train.add_argument("--meeting-interval", type=int, default=2000)
-    train.add_argument("--checkpoint-interval", type=int, default=25_000)
+    train.add_argument("--mode", default=None)
+    train.add_argument("--steps", type=int, default=None)
+    train.add_argument("--n-agents", type=int, default=None)
+    train.add_argument("--horizon", type=int, default=None)
+    train.add_argument("--hidden", type=int, default=None)
+    train.add_argument("--meeting-interval", type=int, default=None)
+    train.add_argument("--checkpoint-interval", type=int, default=None)
     train.add_argument("--dry-run", action="store_true", help="Print command without executing.")
 
     ev = sub.add_parser("evaluate", help="Evaluate a trained run (primary=stochastic, secondary=greedy).")
+    ev.add_argument("--protocol", type=Path, required=True)
     ev.add_argument("--run-dir", type=Path, required=True)
     ev.add_argument("--arm", choices=list(ARMS), required=True)
     ev.add_argument("--seed", type=int, required=True)
-    ev.add_argument("--mode", default="ranged")
+    ev.add_argument("--mode", default=None)
     ev.add_argument("--split", choices=("dev", "test"), default="dev")
     ev.add_argument("--unlock-test", action="store_true")
-    ev.add_argument("--n-agents", type=int, default=4)
-    ev.add_argument("--hidden", type=int, default=128)
-    ev.add_argument("--eval-episodes", type=int, default=64)
+    ev.add_argument("--n-agents", type=int, default=None)
+    ev.add_argument("--hidden", type=int, default=None)
+    ev.add_argument("--eval-episodes", type=int, default=None)
     ev.add_argument("--metrics-parquet", type=Path, default=None)
     ev.add_argument("--out", type=Path, required=True)
 
     rep = sub.add_parser("report", help="Aggregate per-run evaluation JSON files into matched-seed summary.")
+    rep.add_argument("--protocol", type=Path, required=True)
     rep.add_argument("inputs", nargs="+", type=Path)
     rep.add_argument("--out", type=Path, default=None)
     return parser
@@ -522,82 +808,82 @@ def main(argv: Sequence[str] | None = None) -> int:
             horizon=args.horizon,
             hidden_size=args.hidden,
             meeting_interval=args.meeting_interval,
-            eval_episodes=args.eval_episodes,
+            eval_episodes=args.eval_episodes, max_steps=args.max_steps, imitation_steps=args.imitation_steps,
         )
         text = json.dumps(proto, indent=2) + "\n"
         if args.out is not None:
-            args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(text, encoding="utf-8")
+            write_new(args.out, proto)
         print(text)
         return 0
 
+    if args.command == "evaluate" and args.split == "test" and not args.unlock_test:
+        raise SystemExit("Refusing to evaluate locked test split without --unlock-test")
+    proto, digest = load_protocol(args.protocol)
+    e, b, m, v = (proto[k] for k in ("environment", "budget", "model", "evaluation"))
+    if args.command in ("train", "evaluate"):
+        require_arm_seed(proto, args.arm, args.seed)
+        expected_flags = {"mode": e["mode"], "n_agents": e["n_agents"], "hidden": m["agent_hidden"]}
+        if args.command == "train":
+            expected_flags.update(steps=b["steps_per_agent"], horizon=b["horizon"],
+                                  meeting_interval=b["meeting_interval"], checkpoint_interval=b["checkpoint_interval"])
+        else:
+            expected_flags["eval_episodes"] = v["episodes_per_agent"]
+        for key, want in expected_flags.items():
+            if getattr(args, key, None) is not None and getattr(args, key) != want:
+                raise ValueError(f"Override {key} conflicts with frozen protocol")
     if args.command == "train":
-        cmd = build_train_command(
-            arm=args.arm,
-            seed=args.seed,
-            steps_per_agent=args.steps,
-            mode=args.mode,
-            n_agents=args.n_agents,
-            horizon=args.horizon,
-            hidden_size=args.hidden,
-            meeting_interval=args.meeting_interval,
-            checkpoint_interval=args.checkpoint_interval,
-        )
+        cmd = protocol_command(proto, digest, args.arm, args.seed)
+        run_dir = ROOT / "checkpoints" / run_id_for(e["mode"], args.arm, args.seed)
+        if run_dir.exists() or run_dir.is_symlink():
+            raise FileExistsError(f"Study run directory exists; refusing automatic checkpoint reuse: {run_dir}")
         if args.dry_run:
             print(" ".join(cmd))
             return 0
         env = {**os.environ, "CUDA_VISIBLE_DEVICES": "", "JAX_PLATFORMS": "cpu"}
-        subprocess.run(cmd, check=True, env=env)
+        subprocess.run(cmd, check=True, env=env, cwd=ROOT)
+        budget = audit_for(run_dir, proto, digest, args.arm, args.seed)
+        print(json.dumps(budget, indent=2, allow_nan=False))
         return 0
 
     if args.command == "evaluate":
-        if args.split == "test" and not args.unlock_test:
-            raise SystemExit("Refusing to evaluate locked test split without --unlock-test")
-        ckpts = sorted(args.run_dir.glob("checkpoint_*.pt"), key=lambda p: int(p.stem.split("_")[-1]))
-        if not ckpts:
-            raise SystemExit(f"No checkpoint_*.pt found in {args.run_dir}")
+        if args.metrics_parquet is not None:
+            raise ValueError("Study evaluation requires authoritative audit, not parquet")
+        run_dir = args.run_dir.resolve()
+        if args.split == "test":
+            if not args.unlock_test:
+                raise SystemExit("Refusing to evaluate locked test split without --unlock-test")
+            # Require all dev evaluations in the frozen set before test access.
+            validate_all_dev(run_dir.parent, proto, digest)
+        if args.out.exists() or (run_dir / f"study_eval_{args.split}.json").exists():
+            raise FileExistsError("Study evaluation already exists; refusing overwrite")
+        budget = audit_for(run_dir, proto, digest, args.arm, args.seed)
+        ckpt = run_dir / f"checkpoint_{b['steps_per_agent']}.pt"
         from envs.isaac_rl.wrapper import IsaacRLWrapper
-
         evaluation = evaluate_checkpoint(
-            ckpts[-1],
-            lambda: IsaacRLWrapper(
-                n_agents=1,
-                mode=args.mode,
-                split=args.split,
-                allow_bombs=False,
-                max_steps=512,
-                seed=0,
-            ),
-            episodes_per_agent=args.eval_episodes,
-            hidden_size=args.hidden,
-            split=args.split,
-        )
-        budget = audit_training_budget(
-            run_dir=args.run_dir,
-            n_agents=args.n_agents,
-            metrics_parquet=args.metrics_parquet,
-        )
-        payload = {
-            "schema": SCHEMA,
-            "arm": args.arm,
-            "seed": args.seed,
-            "mode": args.mode,
-            "budget": budget,
-            "evaluation": evaluation,
-        }
-        args.out.parent.mkdir(parents=True, exist_ok=True)
-        args.out.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        print(json.dumps(payload, indent=2))
+            ckpt, lambda: IsaacRLWrapper(n_agents=1, mode=e["mode"], split=args.split,
+                                         allow_bombs=e["allow_bombs"], max_steps=e["max_steps"],
+                                         seed=v["seed"], batched=e["batched"]),
+            episodes_per_agent=v["episodes_per_agent"], hidden_size=m["agent_hidden"],
+            eval_seed=v["seed"], split=args.split)
+        payload = {"schema": SCHEMA, "protocol_sha256": digest, "run_dir": str(run_dir),
+                   "arm": args.arm, "seed": args.seed, "mode": e["mode"],
+                   "budget": budget, "evaluation": evaluation}
+        validate_record(payload, proto, digest)
+        write_new(run_dir / f"study_eval_{args.split}.json", payload)
+        if args.out.resolve() != (run_dir / f"study_eval_{args.split}.json").resolve():
+            write_new(args.out, payload)
+        print(json.dumps(payload, indent=2, allow_nan=False))
         return 0
 
     if args.command == "report":
-        records = [json.loads(p.read_text(encoding="utf-8")) for p in args.inputs]
+        records = [read_json(p) for p in args.inputs]
+        validate_records(records, proto, digest)
         summary = aggregate_study(records)
-        text = json.dumps(summary, indent=2) + "\n"
+        summary.update(protocol_sha256=digest, split=records[0]["evaluation"]["split"],
+                       study_design=proto["study_design"])
         if args.out is not None:
-            args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(text, encoding="utf-8")
-        print(text)
+            write_new(args.out, summary)
+        print(json.dumps(summary, indent=2, allow_nan=False))
         return 0
 
     return 1

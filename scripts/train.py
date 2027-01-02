@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import os
+import hashlib
+import json
+import math
 import sys
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -9,7 +12,7 @@ import hydra
 import numpy as np
 import torch
 import torch.distributed as dist
-from omegaconf import DictConfig
+from omegaconf import DictConfig, OmegaConf
 
 # Find the repo's own packages when run as a file, without installing the project
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -203,6 +206,15 @@ def main(cfg: DictConfig) -> None:
     # ── Checkpointing ────────────────────────────────────────────────────────
     output_dir = hydra.core.hydra_config.HydraConfig.get().runtime.output_dir
     ckpt_dir = os.path.join(original_cwd, "checkpoints", cfg.run_id)
+    study_audit = bool(cfg.run.get("study_audit", False))
+    if study_audit:
+        if world_size != 1 or cfg.env.name != "isaac_rl" or cfg.run.get("resume_checkpoint") is not None:
+            raise ValueError("Audited studies must be fresh, local, single-process Isaac-RL runs")
+        if cfg.get("gcs", {}).get("bucket") or mediator_cfg.shared_reward or not cfg.env.get("batched", False):
+            raise ValueError("Audited studies require local checkpoints, batch stepping and unshared rewards")
+        if not getattr(env, "_use_batch", False):
+            raise ValueError("Audited study requested batching but actual wrapper did not enable it")
+        Path(ckpt_dir).mkdir(parents=True, exist_ok=False)
     gcs_cfg = cfg.get("gcs", {})
     checkpointer = Checkpointer(
         dirpath=ckpt_dir,
@@ -215,7 +227,7 @@ def main(cfg: DictConfig) -> None:
 
     resume_step = 0
     resume_ckpt = cfg.run.get("resume_checkpoint", None)
-    if resume_ckpt is None:
+    if resume_ckpt is None and not study_audit:
         # Auto-resume from the latest checkpoint in the run directory if one exists
         resume_ckpt = checkpointer.latest()
     if resume_ckpt is not None:
@@ -278,6 +290,9 @@ def main(cfg: DictConfig) -> None:
     ahead = hasattr(env, "play_ahead") and all(isinstance(agent.model.actor, ImageNet) for agent in agents.values())
     played_until = resume_step
 
+    bc_updates = {aid: 0 for aid in actors}
+    bc_zero_lr_updates = {aid: 0 for aid in actors}
+    meetings = 0
     for t in range(resume_step, cfg.run.steps):
         if ahead and t == played_until:
             next_update = (t // cfg.run.horizon + 1) * cfg.run.horizon
@@ -331,6 +346,7 @@ def main(cfg: DictConfig) -> None:
 
         # 5. The Meeting (Asynchronous Social Sharing)
         if t + 1 == next_meeting:
+            meetings += 1
             next_meeting = meeting_after(t + 1, resume_step, mtg_start, mtg_end, mtg_warmup)
             torch.set_num_threads(all_threads)
             batch_to_share = local_buffer.export()
@@ -380,6 +396,16 @@ def main(cfg: DictConfig) -> None:
                         torch.as_tensor(flat_acts, dtype=torch.long, device=device),
                         gossip=gossip * strength,
                     )
+                    if study_audit:
+                        opt = getattr(actor.agent, "bc_optimizer", None)
+                        if opt is None or not math.isfinite(float(loss)):
+                            raise RuntimeError("Imitation did not complete a finite optimizer update")
+                        # SocialActor.imitate returns only after opt.step().
+                        # Zero-LR optimizer calls are counted separately.
+                        if any(float(g["lr"]) != 0.0 for g in opt.param_groups):
+                            bc_updates[aid] += 1
+                        else:
+                            bc_zero_lr_updates[aid] += 1
                     metrics.update({f"{aid}_bc_loss": loss, f"{aid}_omega": actor.get_omega()})
 
         torch.set_num_threads(1)
@@ -396,7 +422,8 @@ def main(cfg: DictConfig) -> None:
             metrics.flush(metrics_path)
 
         # ── Checkpointing ────────────────────────────────────────────────────
-        if is_main_process and (t + 1) % checkpoint_interval == 0:
+        if is_main_process and ((t + 1) % checkpoint_interval == 0 or
+                                (study_audit and t + 1 == cfg.run.steps)):
             checkpointer.save(
                 {
                     "agents": {
@@ -429,7 +456,40 @@ def main(cfg: DictConfig) -> None:
 
     # Final flush of any remaining metrics
     metrics.flush(metrics_path)
-    mediator.close()
+    if study_audit:
+        budget = env.budget_summary()
+        expected = {aid: int(cfg.run.steps) for aid in agents}
+        if budget["agent_env_steps"] != expected or budget["total_env_steps"] != sum(expected.values()):
+            raise RuntimeError("Wrapper counters disagree with the frozen study budget")
+        final = Path(ckpt_dir) / f"checkpoint_{cfg.run.steps}.pt"
+        if not final.is_file():
+            raise RuntimeError("Final study checkpoint missing")
+        h = hashlib.sha256()
+        with final.open("rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        from experiments.isaac_sharing import runtime_fingerprint
+        artifact = {
+            "runtime_fingerprint": runtime_fingerprint(),
+            "schema": "coffeeshop-study-training-v1", "complete": True,
+            "protocol_sha256": cfg.run.study_protocol_sha,
+            "arm": cfg.run.study_arm, "seed": int(cfg.run.seed),
+            "config": OmegaConf.to_container(cfg, resolve=True),
+            "actual_batched": bool(env._use_batch),
+            "actual_shared_reward": bool(mediator_cfg.shared_reward),
+            "wrapper_budget": budget, "meetings": meetings,
+            "imitation_updates_by_agent": bc_updates,
+            "zero_lr_imitation_updates_by_agent": bc_zero_lr_updates,
+            "checkpoint": final.name, "checkpoint_sha256": h.hexdigest(),
+        }
+        # Only written after loop, final checkpoint and metrics flush succeeded.
+        mediator.close()
+        path = Path(ckpt_dir) / "study_audit.json"
+        with path.open("x", encoding="utf-8") as f:
+            json.dump(artifact, f, indent=2, allow_nan=False)
+            f.write("\n")
+    else:
+        mediator.close()
     log.info("Training complete.")
 
 if __name__ == "__main__":
