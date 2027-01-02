@@ -1,0 +1,49 @@
+name: Why the gate stayed open
+on:
+  push:
+    branches: ["claude/project-thread-1xkujh"]
+    paths: [".github/workflows/gate-why.yml"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  why:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: astral-sh/setup-uv@v7
+        with: { python-version: "3.12" }
+      - uses: actions/download-artifact@v4
+        with: { run-id: 53234242425, github-token: "${{ github.token }}", pattern: "crafter-*", path: checkpoints, merge-multiple: true }
+      - uses: actions/download-artifact@v4
+        with: { run-id: 53238532972, github-token: "${{ github.token }}", pattern: "crafter-*", path: checkpoints, merge-multiple: true }
+      - run: |
+          uv sync --extra crafter --locked
+          uv run --no-sync python experiments/crafter_sharing.py score checkpoints --out scores.json > /dev/null
+          python3 -c "import json; print('SCORES ' + json.dumps(json.load(open('scores.json'))))"
+          cat > why.py <<'P'
+          import json, glob, collections, sys
+          sys.path.insert(0, ".")
+          import numpy as np
+          from core_marl.gate import sureness
+          for f in sorted(glob.glob("checkpoints/*/episodes.jsonl")):
+              if "-gate-" not in f and "-own-" not in f: continue
+              eps = [json.loads(l) for l in open(f)]
+              win = {a: collections.deque(maxlen=100) for a in sorted({e["agent"] for e in eps})}
+              count, seen, i, meetings = collections.Counter(), set(), 0, 0
+              for t in range(4000, 1000001, 4130):
+                  while i < len(eps) and eps[i]["step"] <= t:
+                      win[eps[i]["agent"]].append(set(eps[i]["achievements"])); seen |= set(eps[i]["achievements"]); i += 1
+                  if min(map(len, win.values())) < 10: continue
+                  meetings += 1
+                  for s in seen:
+                      lv = {a: [float(s in e) for e in w] for a, w in win.items()}
+                      for a in win:
+                          sure = [b for b in win if b != a and sureness(lv[b], lv[a]) > 3]
+                          first = [b for b in win if b != a and max(lv[b]) > 0 == max(lv[a])]
+                          kind = "sure" if sure else "first" if first else None
+                          if kind: count[f"{kind}:{s}"] += 1
+              print("WHY " + f.split("/")[1] + " " + json.dumps({"n": meetings * len(win), **count}))
+          P
+          uv run --no-sync python why.py
