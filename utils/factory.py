@@ -28,6 +28,9 @@ def make_env(
     elif name == "aisaac":
         from envs.aisaac.wrapper import AIsaacWrapper
         env = AIsaacWrapper(**params)
+    elif name == "isaac_rl":
+        from envs.isaac_rl.wrapper import IsaacRLWrapper
+        env = IsaacRLWrapper(**params)
     elif name == "two_routes":
         from envs.two_routes.wrapper import TwoRoutesWrapper
         env = TwoRoutesWrapper(**params)
